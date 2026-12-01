@@ -50,3 +50,31 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" dist/palette.yaml --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Publishes the manifest to craig-ai-tooling/krew-index so `kubectl krew upgrade`
+      # picks up the release. A pre-release tag (with a "-") is not published.
+      - name: Publish to the krew index
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::warning::KREW_INDEX_DEPLOY_KEY is not set: krew-index still has the previous release"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/krew-index-key"
+          known="$RUNNER_TEMP/known_hosts"
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          chmod 600 "$key"
+          curl -sf https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$known"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$known -o StrictHostKeyChecking=yes"
+          git clone -q --depth 1 git@github.com:craig-ai-tooling/krew-index.git "$RUNNER_TEMP/index"
+          cp dist/palette.yaml "$RUNNER_TEMP/index/plugins/palette.yaml"
+          cd "$RUNNER_TEMP/index"
+          if git diff --quiet; then
+            echo "krew-index already has ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -am "palette ${GITHUB_REF_NAME}"
+          git push -q origin HEAD:main
+        env:
+          DEPLOY_KEY: ${{ secrets.KREW_INDEX_DEPLOY_KEY }}
