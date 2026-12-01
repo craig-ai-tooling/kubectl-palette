@@ -12,26 +12,60 @@ and what was not.
 
 ## Install
 
-**With krew**, from the latest release:
+**With krew, latest release:**
 
 ```
 kubectl krew install --manifest-url=https://github.com/craig-ai-tooling/kubectl-palette/releases/latest/download/palette.yaml
 kubectl palette version
 ```
 
-**Without krew**, download the archive for your OS and architecture from the
-[releases page](https://github.com/craig-ai-tooling/kubectl-palette/releases), unpack it,
-and put `kubectl-palette` on your PATH.
+**With krew, a specific release.** Every release attaches its own manifest. Replace
+`v0.2.4` with the tag you want from the
+[releases page](https://github.com/craig-ai-tooling/kubectl-palette/releases):
 
-**From source:**
+```
+kubectl krew install --manifest-url=https://github.com/craig-ai-tooling/kubectl-palette/releases/download/v0.2.4/palette.yaml
+```
+
+**Updating a krew install.** The plugin is not in a krew index yet, so krew records it as
+installed "via manifest". `kubectl krew upgrade` skips it, and a second `install` skips it
+too. Uninstall, then install the version you want:
+
+```
+kubectl krew uninstall palette
+kubectl krew install --manifest-url=https://github.com/craig-ai-tooling/kubectl-palette/releases/latest/download/palette.yaml
+kubectl palette version
+```
+
+Logins, sessions and the contexts in `~/.kube/config` survive this. They live in
+`~/.config/kubectl-palette` and your kubeconfig, not in krew's directory. Do not run
+`logout --all` for an update.
+
+**Without krew,** download the archive for your OS and architecture from the
+[releases page](https://github.com/craig-ai-tooling/kubectl-palette/releases), unpack it,
+and put `kubectl-palette` on your PATH ahead of any krew copy.
+
+**An unreleased build** of a branch, tag or commit, with Go 1.26 or later. It lands in
+`$(go env GOPATH)/bin`, which must come before `~/.krew/bin` on your PATH, or uninstall
+the krew copy first. `which kubectl-palette` shows which one runs. The two variables fetch
+straight from GitHub, because the public Go proxy lags a fresh branch or tag. A build made
+this way reports its version as `dev`.
+
+```
+GOPROXY=direct GONOSUMDB=github.com/craig-ai-tooling \
+  go install github.com/craig-ai-tooling/kubectl-palette/cmd/kubectl-palette@<branch, tag or commit>
+```
+
+**From a checkout:**
 
 ```
 go build -o ~/bin/kubectl-palette ./cmd/kubectl-palette
 ```
 
-`kubectl krew uninstall palette` leaves two things behind: the `kubectl_complete-palette`
-link in krew's bin directory and the contexts in `~/.kube/config`. Run
-`kubectl palette logout --all` before uninstalling, then remove the link by hand.
+**Removing it for good.** `kubectl krew uninstall palette` leaves two things behind: the
+`kubectl_complete-palette` link in krew's bin directory and the contexts in
+`~/.kube/config`. Run `kubectl palette logout --all` before uninstalling, then remove the
+link by hand.
 
 ### Cutting a release
 
