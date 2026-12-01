@@ -393,7 +393,7 @@ func (a *App) contextsCmd(ctx context.Context, args []string) error {
 func (a *App) contextsList(args []string) error {
 	fs := newFlags("contexts list", a.Stderr)
 	if pos, err := parseFlags(fs, args); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	} else if len(pos) > 0 {
 		return errors.New(contextsUsage)
 	}
@@ -424,7 +424,7 @@ func (a *App) contextsAdd(ctx context.Context, args []string) error {
 	tenant := fs.String("tenant", "", "tenant entry to use")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	if *all == (len(pos) > 0) {
 		return errors.New("name the clusters to add, or pass --all\n" + contextsUsage)
@@ -488,7 +488,7 @@ func (a *App) contextsRemove(args []string) error {
 	tenant := fs.String("tenant", "", "tenant entry to use with --all")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	if *all == (len(pos) > 0) {
 		return errors.New("name the contexts to remove, or pass --all\n" + contextsUsage)
@@ -588,7 +588,7 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 	tenant := fs.String("tenant", "", "tenant entry to use")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	if len(pos) > 0 {
 		return errors.New(contextsUsage)

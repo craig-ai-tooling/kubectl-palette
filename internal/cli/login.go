@@ -43,12 +43,17 @@ func (a *App) login(ctx context.Context, args []string) error {
 	fs.BoolVar(&f.noContexts, "no-contexts", false, "do not add the tenant's clusters as contexts in your kubeconfig")
 	fs.StringVar(&f.importDir, "import-kubelogin-cache", "", "")
 	fs.StringVar(&f.bootstrap, "bootstrap-json", "", "")
-	fs.StringVar(&f.server, "server", "", "Palette server URL, for example https://palette.example.com ($"+config.EnvServer+")")
+	fs.StringVar(&f.server, "server", "", "Palette server URL, for example https://palette.example.com. There is no built-in default")
 	fs.StringVar(&f.tenant, "tenant", "", "org name or tenant UID to log in to, or a saved tenant entry to log in to again")
 	fs.StringVar(&f.name, "name", "", "name of the saved tenant entry (default: the org name)")
 	fs.StringVar(&f.caFile, "ca-file", "", "PEM file with an extra CA to trust for this tenant")
+	// Help is the only time the server fallback is worth a config read.
+	fs.Usage = func() {
+		fs.Lookup("server").Usage += "\n" + a.serverFallback()
+		printFlags(fs)
+	}
 	if _, err := parseFlags(fs, args); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	root := a.Paths.Root()
 	entries := root.Entries()
@@ -270,6 +275,16 @@ func (a *App) loginServer(ctx context.Context, root config.Paths, f loginFlags) 
 		return err
 	}
 	res, err := palette.Resolve(ctx, hc, f.server, f.tenant)
+	var noUID *palette.NoUIDError
+	if errors.As(err, &noUID) {
+		uid, lerr := a.lookupTenantUID(ctx, root, hc, noUID)
+		if lerr != nil {
+			return lerr
+		}
+		fmt.Fprintf(a.Stderr, "tenant %s has UID %s. Next time: kubectl palette login --server %s --tenant %s\n", noUID.Org, uid, f.server, uid)
+		res, err = palette.Resolve(ctx, hc, f.server, uid)
+		res.Org = noUID.Org
+	}
 	if err != nil {
 		return err
 	}
@@ -350,4 +365,91 @@ func (a *App) wipeState(m *session.Manager) error {
 	}
 	_, cerrs := a.clearClusterFiles(false)
 	return errors.Join(append(errs, cerrs...)...)
+}
+
+// serverFallback says, for login --help, which server a login without --server reaches.
+// It mirrors login: $KUBECTL_PALETTE_SERVER is used only when no tenant is saved, and a
+// saved tenant is logged in to again at the server it recorded.
+func (a *App) serverFallback() string {
+	root := a.Paths.Root()
+	if len(root.Entries()) == 0 {
+		if env := a.getenv(config.EnvServer); env != "" {
+			return fmt.Sprintf("without it: $%s, currently %s", config.EnvServer, env)
+		}
+		return fmt.Sprintf("without it: $%s, currently unset, and no tenant is saved, so login fails", config.EnvServer)
+	}
+	name, err := a.pickEntry("")
+	if err != nil {
+		return "without it: the selected saved tenant's server; none is selected (run: kubectl palette tenants)"
+	}
+	cfg, err := root.ForTenant(name).Load()
+	server := cfg.Server
+	if err != nil || server == "" {
+		server = cfg.APIURL
+	}
+	if server == "" {
+		return fmt.Sprintf("without it: saved tenant %q, which recorded no server", name)
+	}
+	return fmt.Sprintf("without it: saved tenant %q at %s", name, server)
+}
+
+// lookupTenantUID finds the UID of a tenant that does not publish it. It first asks with a
+// session already saved for the same installation, through the console's tenant switch,
+// then asks for an email and password when someone is at the terminal. The session token
+// either step gets is used for one /v1/users/me call and then dropped; the password is
+// never stored or printed.
+func (a *App) lookupTenantUID(ctx context.Context, root config.Paths, hc *http.Client, e *palette.NoUIDError) (string, error) {
+	saved := a.Paths
+	defer func() { a.Paths = saved }()
+	for _, name := range root.Entries() {
+		a.Paths = root.ForTenant(name)
+		cfg, err := a.Paths.Load()
+		if err != nil || !e.SameInstall(cfg.Issuer) {
+			continue
+		}
+		c, err := a.apiClient()
+		if err != nil {
+			continue
+		}
+		tok, err := c.SwitchOrg(ctx, e.Org)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "could not switch to %s with saved tenant %s: %v\n", e.Org, name, err)
+			continue
+		}
+		if uid, err := meUID(ctx, hc, cfg.APIURL, tok, e.Org); err == nil {
+			return uid, nil
+		}
+	}
+	if !a.StdinIsTTY || !a.StderrIsTTY || a.ReadPassword == nil {
+		return "", e
+	}
+	fmt.Fprintf(a.Stderr, "%s does not publish its tenant UID. Sign in with your %s password to look it up (it is used once and not saved).\n", e.Org, e.Org)
+	fmt.Fprintf(a.Stderr, "Email: ")
+	var email string
+	if _, err := fmt.Fscanln(a.Stdin, &email); err != nil || email == "" {
+		return "", e
+	}
+	fmt.Fprintf(a.Stderr, "Password: ")
+	pw, err := a.ReadPassword()
+	fmt.Fprintln(a.Stderr)
+	if err != nil || pw == "" {
+		return "", e
+	}
+	tok, err := palette.Authenticate(ctx, hc, e.OrgBase, email, pw, e.Org)
+	if err != nil {
+		return "", err
+	}
+	return meUID(ctx, hc, e.OrgBase, tok, e.Org)
+}
+
+// meUID reads the tenant UID from /v1/users/me and checks the session is in org.
+func meUID(ctx context.Context, hc *http.Client, base, tok, org string) (string, error) {
+	me, err := palette.MeWith(ctx, hc, base, tok)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(me.OrgName, org) || !palette.IsTenantUID(me.TenantUID) {
+		return "", fmt.Errorf("the session is for org %q, not %q", me.OrgName, org)
+	}
+	return me.TenantUID, nil
 }

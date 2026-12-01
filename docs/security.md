@@ -121,6 +121,14 @@ It is the only code that writes there.
   `t.TempDir()`: a `Paths` with no context file disables the feature, and the cli tests
   run with `HOME` in a throwaway directory and fail if anything appears under it.
 
+### 3b. Passwords, only to find a tenant UID
+- `login` may ask for a Palette email and password only when the tenant publishes no UID,
+  no saved session on the same installation could switch to it, and stdin and stderr are
+  terminals. The password is read without echo, sent once to `/v1/auth/authenticate` on
+  the org host over https, and never stored, logged or put in an error.
+- The session token that call returns is used for one `/v1/users/me` call and dropped. The
+  kubectl session always comes from the browser OIDC login.
+
 ### 4. Never log secrets
 - Never log tokens, client secrets or API keys, at any log level.
 - Never print a full HTTP request or response body that could contain one.

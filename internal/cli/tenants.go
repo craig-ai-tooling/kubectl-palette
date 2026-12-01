@@ -190,7 +190,7 @@ func (a *App) tenants(ctx context.Context, args []string) error {
 	fs := newFlags("tenants", a.Stderr)
 	avail := fs.Bool("available", false, "also list organizations this account belongs to that have no saved entry")
 	if _, err := parseFlags(fs, args); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	root := a.Paths.Root()
 	entries := root.Entries()
@@ -274,7 +274,7 @@ func (a *App) tenantCmd(args []string) error {
 	fs := newFlags("tenant", a.Stderr)
 	pos, err := parseFlags(fs, args)
 	if err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	if len(pos) > 1 {
 		return errors.New("usage: kubectl palette tenant [name]")
@@ -308,7 +308,7 @@ func (a *App) logout(args []string) error {
 	all := fs.Bool("all", false, "log out of every tenant")
 	keep := fs.Bool("keep-contexts", false, "leave the tenant's contexts in your kubeconfig")
 	if _, err := parseFlags(fs, args); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	root := a.Paths.Root()
 	var names []string

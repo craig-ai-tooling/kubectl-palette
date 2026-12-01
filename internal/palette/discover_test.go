@@ -270,3 +270,50 @@ func TestMeAndOrgs(t *testing.T) {
 		t.Fatalf("%+v %v", orgs, err)
 	}
 }
+
+// SaaS serves the API on api.<domain> and reports a sibling root domain for orgs and the
+// issuer. Org lookups must go to <org>.<that root domain>, not <org>.api.<domain>.
+func TestResolveSiblingRootDomain(t *testing.T) {
+	const uid = "1234567890abcdef12345678"
+	org := func(name string) string {
+		return fmt.Sprintf(`{"orgName":%q,"rootDomain":"console.example.com","ssoLogins":[{"name":"s","redirectUri":%q}]}`, name, redirect(state(uid, "SystemSso")))
+	}
+	f := &fakeSaaS{
+		orgs: map[string]string{
+			"api.example.com":          `{"orgName":"root","rootDomain":"console.example.com"}`,
+			"acme.console.example.com": org("acme"),
+		},
+		uids:    map[string]bool{uid: true},
+		issuers: map[string]string{uid: "https://console.example.com/v1/oidc/tenant/" + uid},
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(f.handler))
+	t.Cleanup(srv.Close)
+	res, err := Resolve(context.Background(), routeAll(srv), "https://api.example.com", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.UID != uid || res.Org != "acme" || res.APIURL != "https://console.example.com" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestAcceptRootDomain(t *testing.T) {
+	for _, tc := range []struct {
+		server, root string
+		want         bool
+	}{
+		{"api.spectrocloud.com", "console.spectrocloud.com", true},
+		{"api.spectrocloud.com", "spectrocloud.com", true},
+		{"acme.example.com", "example.com", true},
+		{"example.com", "example.com", true},
+		{"api.spectrocloud.com", "attacker.test", false},
+		{"example.com", "other.com", false}, // parent would be the bare TLD
+		{"api.example.com", "evil.com", false},
+		{"10.0.0.5", "0.5.example.com", false},
+		{"api.example.com", "", false},
+	} {
+		if got := acceptRootDomain(tc.server, tc.root); got != tc.want {
+			t.Errorf("acceptRootDomain(%q, %q) = %v, want %v", tc.server, tc.root, got, tc.want)
+		}
+	}
+}

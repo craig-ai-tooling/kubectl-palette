@@ -95,7 +95,7 @@ func (a *App) completion(args []string) error {
 	fs := newFlags("completion install", a.Stderr)
 	dir := fs.String("dir", "", "directory on PATH to put the completer in (default: next to this binary)")
 	if _, err := parseFlags(fs, args[1:]); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	link, target, err := a.completerLink(*dir)
 	if err != nil {
