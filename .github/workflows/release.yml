@@ -67,6 +67,13 @@ jobs:
           curl -sf https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$known"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$known -o StrictHostKeyChecking=yes"
           git clone -q --depth 1 git@github.com:craig-ai-tooling/krew-index.git "$RUNNER_TEMP/index"
+          # Never replace a newer release: two tag runs can finish out of order.
+          current=$(sed -n 's/^  version: *//p' "$RUNNER_TEMP/index/plugins/palette.yaml" | tr -d '"')
+          newest=$(printf '%s\n%s\n' "$current" "$GITHUB_REF_NAME" | sort -V | tail -1)
+          if [ -n "$current" ] && [ "$current" != "$GITHUB_REF_NAME" ] && [ "$newest" = "$current" ]; then
+            echo "krew-index has ${current}, newer than ${GITHUB_REF_NAME}: leaving it"
+            exit 0
+          fi
           cp dist/palette.yaml "$RUNNER_TEMP/index/plugins/palette.yaml"
           cd "$RUNNER_TEMP/index"
           if git diff --quiet; then
