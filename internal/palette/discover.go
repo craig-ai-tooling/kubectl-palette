@@ -322,6 +322,26 @@ func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resol
 			return res, &NoUIDError{OrgBase: orgBase, Org: res.Org, RootDomain: rootDomain, ServerHost: bu.Hostname()}
 		}
 	}
+	return finishResolve(ctx, hc, res, orgBase, uid, rootDomain, bu.Hostname())
+}
+
+// ResolveHidden finishes a Resolve that stopped with e, once the tenant UID is known. It
+// verifies the UID and discovers the issuer on the org host Resolve found, and bounds the
+// issuer by the server host and root domain the first pass accepted.
+func ResolveHidden(ctx context.Context, hc *http.Client, server string, e *NoUIDError, uid string) (Resolved, error) {
+	base, err := NormalizeServer(server)
+	if err != nil {
+		return Resolved{}, err
+	}
+	bu, _ := url.Parse(base)
+	if !IsTenantUID(uid) {
+		return Resolved{}, fmt.Errorf("invalid tenant UID %q", uid)
+	}
+	res := Resolved{Server: base, Org: e.Org}
+	return finishResolve(ctx, hc, res, e.OrgBase, uid, e.RootDomain, bu.Hostname())
+}
+
+func finishResolve(ctx context.Context, hc *http.Client, res Resolved, orgBase, uid, rootDomain, serverHost string) (Resolved, error) {
 	res.UID = uid
 	if err := VerifyTenant(ctx, hc, orgBase, uid); err != nil {
 		return res, err
@@ -337,8 +357,8 @@ func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resol
 	if iu.Scheme != "https" && !(iu.Scheme == "http" && IsLoopbackHost(iu.Hostname())) {
 		return res, fmt.Errorf("issuer %s must use https", issuer)
 	}
-	if !strings.EqualFold(iu.Hostname(), bu.Hostname()) && !hostUnder(iu.Hostname(), rootDomain) {
-		return res, fmt.Errorf("issuer host %s is not %s or under %s: refusing to log in there", iu.Hostname(), bu.Hostname(), rootDomain)
+	if !strings.EqualFold(iu.Hostname(), serverHost) && !hostUnder(iu.Hostname(), rootDomain) {
+		return res, fmt.Errorf("issuer host %s is not %s or under %s: refusing to log in there", iu.Hostname(), serverHost, rootDomain)
 	}
 	res.Issuer = issuer
 	res.APIURL = iu.Scheme + "://" + iu.Host
@@ -436,7 +456,10 @@ func Authenticate(ctx context.Context, hc *http.Client, base, email, password, o
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := httpOrDefault(hc).Do(req)
+	// Never follow a redirect: a 307 or 308 would resend the password to wherever it points.
+	noRedirect := *httpOrDefault(hc)
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("reach %s: %w", base, err)
 	}
@@ -448,6 +471,8 @@ func Authenticate(ctx context.Context, hc *http.Client, base, email, password, o
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return "", fmt.Errorf("%s rejected the email or password for %q", base, org)
+	case resp.StatusCode/100 == 3:
+		return "", fmt.Errorf("%s/v1/auth/authenticate redirected (HTTP %d): not sending the password there", base, resp.StatusCode)
 	case resp.StatusCode/100 != 2:
 		return "", fmt.Errorf("%s/v1/auth/authenticate: HTTP %d", base, resp.StatusCode)
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -88,6 +89,7 @@ type fakeSaaS struct {
 	orgs    map[string]string // host -> /v1/auth/org JSON
 	uids    map[string]bool   // tenant UIDs with a JWKS
 	issuers map[string]string // uid -> issuer override
+	oidcOn  map[string]bool   // when set, only these hosts serve JWKS and discovery
 	hits    []string
 }
 
@@ -106,6 +108,8 @@ func (f *fakeSaaS) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(404)
 		fmt.Fprint(w, `{"code":"TenantNotFound"}`)
+	case strings.Contains(p, "/.well-known/") && f.oidcOn != nil && !f.oidcOn[host]:
+		http.NotFound(w, r)
 	case strings.HasSuffix(p, "/.well-known/jwks.json"):
 		if f.uids[strings.Split(p, "/")[4]] {
 			fmt.Fprint(w, `{"keys":[]}`)
@@ -315,5 +319,62 @@ func TestAcceptRootDomain(t *testing.T) {
 		if got := acceptRootDomain(tc.server, tc.root); got != tc.want {
 			t.Errorf("acceptRootDomain(%q, %q) = %v, want %v", tc.server, tc.root, got, tc.want)
 		}
+	}
+}
+
+// A tenant that hides its UID behind its own IdP, on an install whose API host serves no
+// OIDC routes: the second pass must verify and discover on the org host.
+func TestResolveHiddenUsesOrgHost(t *testing.T) {
+	const uid = "1234567890abcdef12345678"
+	f := &fakeSaaS{
+		orgs: map[string]string{
+			"api.example.com":          `{"orgName":"root","rootDomain":"console.example.com"}`,
+			"acme.console.example.com": `{"orgName":"acme","rootDomain":"console.example.com","ssoLogins":[{"name":"s","redirectUri":"` + redirect(state("acme", "TenantSso")) + `"}]}`,
+		},
+		uids:    map[string]bool{uid: true},
+		issuers: map[string]string{uid: "https://console.example.com/v1/oidc/tenant/" + uid},
+		oidcOn:  map[string]bool{"acme.console.example.com": true},
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(f.handler))
+	t.Cleanup(srv.Close)
+	hc := routeAll(srv)
+	_, err := Resolve(context.Background(), hc, "https://api.example.com", "acme")
+	var noUID *NoUIDError
+	if !errors.As(err, &noUID) {
+		t.Fatalf("err = %v, want NoUIDError", err)
+	}
+	if _, err := Resolve(context.Background(), hc, "https://api.example.com", uid); err == nil {
+		t.Fatal("the API host serves no JWKS here; a bare UID retry there should fail")
+	}
+	res, err := ResolveHidden(context.Background(), hc, "https://api.example.com", noUID, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.UID != uid || res.Org != "acme" || res.Server != "https://api.example.com" || res.APIURL != "https://console.example.com" {
+		t.Fatalf("%+v", res)
+	}
+	noUID.RootDomain = "example.org" // the issuer check still holds
+	if _, err := ResolveHidden(context.Background(), hc, "https://api.example.com", noUID, uid); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("err = %v, want the issuer host refused", err)
+	}
+}
+
+func TestAuthenticateRefusesRedirect(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.Path)
+		if r.URL.Path == "/v1/auth/authenticate" {
+			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+			return
+		}
+		fmt.Fprint(w, `{"Authorization":"t"}`)
+	}))
+	t.Cleanup(srv.Close)
+	_, err := Authenticate(context.Background(), srv.Client(), srv.URL, "me@example.com", "s3cret-pw", "acme")
+	if err == nil || !strings.Contains(err.Error(), "redirected") || strings.Contains(err.Error(), "s3cret-pw") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("requests = %v, want only the first", got)
 	}
 }

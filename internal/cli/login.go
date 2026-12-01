@@ -281,9 +281,8 @@ func (a *App) loginServer(ctx context.Context, root config.Paths, f loginFlags) 
 		if lerr != nil {
 			return lerr
 		}
-		fmt.Fprintf(a.Stderr, "tenant %s has UID %s. Next time: kubectl palette login --server %s --tenant %s\n", noUID.Org, uid, f.server, uid)
-		res, err = palette.Resolve(ctx, hc, f.server, uid)
-		res.Org = noUID.Org
+		fmt.Fprintf(a.Stderr, "tenant %s has UID %s. Next time: kubectl palette login --server %s --tenant %s\n", noUID.Org, uid, noUID.OrgBase, uid)
+		res, err = palette.ResolveHidden(ctx, hc, f.server, noUID, uid)
 	}
 	if err != nil {
 		return err
@@ -416,7 +415,8 @@ func (a *App) lookupTenantUID(ctx context.Context, root config.Paths, hc *http.C
 			fmt.Fprintf(a.Stderr, "could not switch to %s with saved tenant %s: %v\n", e.Org, name, err)
 			continue
 		}
-		if uid, err := meUID(ctx, hc, cfg.APIURL, tok, e.Org); err == nil {
+		// The saved entry's client carries that entry's CA, which the login's own may not.
+		if uid, err := meUID(ctx, c.HTTP, cfg.APIURL, tok, e.Org); err == nil {
 			return uid, nil
 		}
 	}
