@@ -12,33 +12,79 @@ and what was not.
 
 ## Install
 
-**With krew**, from the latest release:
+**With krew (recommended).** Add the
+[craig-ai-tooling index](https://github.com/craig-ai-tooling/krew-index) once, then install:
 
 ```
-kubectl krew install --manifest-url=https://github.com/craig-ai-tooling/kubectl-palette/releases/latest/download/palette.yaml
+kubectl krew index add craig https://github.com/craig-ai-tooling/krew-index
+kubectl krew install craig/palette
 kubectl palette version
 ```
 
-**Without krew**, download the archive for your OS and architecture from the
-[releases page](https://github.com/craig-ai-tooling/kubectl-palette/releases), unpack it,
-and put `kubectl-palette` on your PATH.
+Each release updates the index, so later releases arrive with:
 
-**From source:**
+```
+kubectl krew upgrade
+```
+
+**Switching from a `--manifest-url` install.** krew records those as installed "via
+manifest", and `kubectl krew upgrade` skips them. Move to the index once:
+
+```
+kubectl krew uninstall palette
+kubectl krew index add craig https://github.com/craig-ai-tooling/krew-index
+kubectl krew install craig/palette
+```
+
+Logins, sessions and the contexts in `~/.kube/config` survive this. They live in
+`~/.config/kubectl-palette` and your kubeconfig, not in krew's directory. Do not run
+`logout --all` for an update.
+
+**With krew, a specific release.** Every release attaches its own manifest. Replace
+`v0.2.4` with the tag you want from the
+[releases page](https://github.com/craig-ai-tooling/kubectl-palette/releases).
+`kubectl krew upgrade` does not move a pinned install; uninstall it to change versions.
+
+```
+kubectl krew uninstall palette
+kubectl krew install --manifest-url=https://github.com/craig-ai-tooling/kubectl-palette/releases/download/v0.2.4/palette.yaml
+```
+
+**Without krew,** download the archive for your OS and architecture from the
+[releases page](https://github.com/craig-ai-tooling/kubectl-palette/releases), unpack it,
+and put `kubectl-palette` on your PATH ahead of any krew copy.
+
+**An unreleased build** of a branch, tag or commit, with Go 1.26 or later. It lands in
+`$(go env GOPATH)/bin`, which must come before `~/.krew/bin` on your PATH, or uninstall
+the krew copy first. `which kubectl-palette` shows which one runs. The two variables fetch
+straight from GitHub, because the public Go proxy lags a fresh branch or tag. A build made
+this way reports its version as `dev`.
+
+```
+GOPROXY=direct GONOSUMDB=github.com/craig-ai-tooling \
+  go install github.com/craig-ai-tooling/kubectl-palette/cmd/kubectl-palette@<branch, tag or commit>
+```
+
+**From a checkout:**
 
 ```
 go build -o ~/bin/kubectl-palette ./cmd/kubectl-palette
 ```
 
-`kubectl krew uninstall palette` leaves two things behind: the `kubectl_complete-palette`
-link in krew's bin directory and the contexts in `~/.kube/config`. Run
-`kubectl palette logout --all` before uninstalling, then remove the link by hand.
+**Removing it for good.** `kubectl krew uninstall palette` leaves two things behind: the
+`kubectl_complete-palette` link in krew's bin directory and the contexts in
+`~/.kube/config`. Run `kubectl palette logout --all` before uninstalling, then remove the
+link by hand.
 
 ### Cutting a release
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs the tests, builds the
 archives and `checksums.txt` with goreleaser, then generates the krew manifest with
-`hack/krew-manifest.sh` and attaches it to the release as `palette.yaml`. The manifest is
-never edited by hand. To try the krew path before tagging:
+`hack/krew-manifest.sh` and attaches it to the release as `palette.yaml`. For a tag
+without a `-`, it then pushes that manifest to
+[krew-index](https://github.com/craig-ai-tooling/krew-index) with the deploy key in the
+`KREW_INDEX_DEPLOY_KEY` secret. Without the secret the step warns and the index keeps the
+previous release. The manifest is never edited by hand. To try the krew path before tagging:
 
 ```
 goreleaser release --snapshot --clean
