@@ -31,11 +31,12 @@ func main() {
 		Version: version, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Getenv: os.Getenv, Paths: paths,
 		StdoutIsTTY: cli.IsTTY(os.Stdout), StdinIsTTY: cli.IsTTY(os.Stdin), StderrIsTTY: cli.IsTTY(os.Stderr),
-		OpenBrowser: cli.OpenBrowserDefault,
-		SpawnSync:   func(tenant string) error { return cli.SpawnBackgroundSync(self, tenant) },
-		RunKubectl:  cli.RunKubectlDefault,
-		SpawnShell:  cli.SpawnShellDefault,
-		Exe:         os.Args[0], RealExe: self,
+		OpenBrowser:  cli.OpenBrowserDefault,
+		ReadPassword: cli.ReadPasswordDefault,
+		SpawnSync:    func(tenant string) error { return cli.SpawnBackgroundSync(self, tenant) },
+		RunKubectl:   cli.RunKubectlDefault,
+		SpawnShell:   cli.SpawnShellDefault,
+		Exe:          os.Args[0], RealExe: self,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

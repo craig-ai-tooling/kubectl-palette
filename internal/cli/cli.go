@@ -48,6 +48,8 @@ type App struct {
 	StderrIsTTY bool
 
 	OpenBrowser func(url string) error
+	// ReadPassword reads a line from the terminal without echo. Tests replace it.
+	ReadPassword func() (string, error)
 	// SpawnSync starts a detached background index refresh for a tenant entry. The entry is
 	// always named, "default" included, so the child never falls back to the active one.
 	SpawnSync func(tenant string) error
@@ -188,10 +190,50 @@ func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
+// flagErr is the exit status for a flag parse error. --help is a request, not a mistake.
+func flagErr(err error) exitError {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
+
 func newFlags(name string, out io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(out)
+	fs.Usage = func() { printFlags(fs) }
 	return fs
+}
+
+// printFlags replaces the flag package's usage, which spells flags with one dash. The
+// parser takes either spelling, but kubectl users expect two, and every error message
+// here already says --flag. Flags with no usage text are hidden.
+func printFlags(fs *flag.FlagSet) {
+	w := fs.Output()
+	fmt.Fprintf(w, "usage: kubectl palette %s [flags]\n\nflags:", fs.Name())
+	shown := false
+	fs.VisitAll(func(f *flag.Flag) {
+		if f.Usage == "" {
+			return
+		}
+		if !shown {
+			fmt.Fprintln(w)
+			shown = true
+		}
+		typ, usage := flag.UnquoteUsage(f)
+		line := "  --" + f.Name
+		if typ != "" {
+			line += " " + typ
+		}
+		fmt.Fprintf(w, "%s\n      %s", line, strings.ReplaceAll(usage, "\n", "\n      "))
+		if d := f.DefValue; d != "" && d != "false" && d != "0" {
+			fmt.Fprintf(w, " (default %q)", d)
+		}
+		fmt.Fprintln(w)
+	})
+	if !shown {
+		fmt.Fprintln(w, " none")
+	}
 }
 
 // --- session and API wiring ---
@@ -261,7 +303,7 @@ func (a *App) token(ctx context.Context, args []string) error {
 	tenant := fs.String("tenant", "", "tenant entry whose token to print (default: the default entry)")
 	issuerID := fs.String("issuer-id", "", "id of the Palette login the kubeconfig was made for")
 	if _, err := parseFlags(fs, args); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	named := *tenant != "" && *tenant != config.DefaultEntry
 	if named {
@@ -349,7 +391,7 @@ func (a *App) sync(ctx context.Context, args []string) error {
 	bg := fs.Bool("background", false, "internal: quiet refresh started by another command")
 	tenant := fs.String("tenant", "", "tenant entry to sync")
 	if _, err := parseFlags(fs, args); err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	if err := a.selectTenant(*tenant); err != nil {
 		return err
@@ -614,7 +656,7 @@ func (a *App) use(ctx context.Context, args []string) error {
 	unset := fs.Bool("unset", false, "stop using a Palette cluster in this terminal (unset KUBECONFIG)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
-		return exitError(2)
+		return flagErr(err)
 	}
 	if *unset {
 		if len(pos) > 0 || *admin || *host != "" {
@@ -814,7 +856,7 @@ func (a *App) execCmd(ctx context.Context, args []string) int {
 	noContext := fs.Bool("no-context", false, "do not add this cluster as a context in your kubeconfig")
 	pos, err := parseFlags(fs, before)
 	if err != nil {
-		return 2
+		return int(flagErr(err))
 	}
 	if len(pos) != 1 || !split || len(kargs) == 0 {
 		fmt.Fprintln(a.Stderr, "usage: kubectl palette exec <name> [--admin] [--refresh] [--no-context] [--tenant <name>] -- <kubectl args>")
@@ -961,6 +1003,12 @@ func (a *App) shellInit(args []string) error {
 }
 
 // --- real-world wiring ---
+
+// ReadPasswordDefault reads a password from stdin without echo.
+func ReadPasswordDefault() (string, error) {
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	return string(b), err
+}
 
 // OpenBrowserDefault opens a URL with the platform opener.
 func OpenBrowserDefault(u string) error {

@@ -218,6 +218,27 @@ API URL is the issuer's scheme and host unless `--api-url` is given. The entry n
 different issuer is never overwritten: the user passes `--name`. Self-hosted and dedicated
 installs are assumed to use `<tenant>.<domain>` hosts the same way. That is not verified.
 
+The root domain is the `rootDomain` the server reports when that is the server host, a
+parent of it, or a sibling under its parent. On SaaS `--server https://api.spectrocloud.com`
+reports `console.spectrocloud.com`, so orgs resolve on `<org>.console.spectrocloud.com`
+(checked 11/30/26). A tenant whose only SSO is its own IdP (`TenantSso`, for example Okta)
+publishes the org name in `state`, not the UID. `/v1/oidc/tenant/<name>/.well-known/
+openid-configuration` answers 200 for any string, but the JWKS is 404, so a name cannot
+stand in for the UID. For those tenants `login` looks the UID up itself, then runs the
+normal browser login, where the tenant's own SSO and "Use your password" both work:
+
+1. Each saved entry on the same installation tries `POST /v1/auth/org/<org>/switch` (the
+   console's tenant switcher), then reads `tenantUid` from `/v1/users/me`. Not yet
+   verified live.
+2. At a terminal, it asks for an email and password and calls `POST /v1/auth/authenticate`
+   with the org (the console's "Use your password" form), then `/v1/users/me`. MFA
+   accounts are not supported on this path.
+3. Otherwise it fails and asks for `--tenant <UID>` from the platform team.
+
+It prints the UID with the `--tenant <UID>` form to use next time. A user whose only
+identity is the tenant's own IdP still needs the UID handed to them. The fix belongs in
+Palette: see `docs/feature-request-tenant-uid.md`.
+
 The older forms (`--from-kubeconfig`, `--issuer` with `--client-id`, `--bootstrap-json`,
 `--import-kubelogin-cache`) still work. They configure the entry named by `--name`
 (default `default`) and wipe that one entry if its issuer changes.

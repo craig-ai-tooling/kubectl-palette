@@ -214,6 +214,44 @@ func hostUnder(host, root string) bool {
 	return host == root || strings.HasSuffix(host, "."+root)
 }
 
+// acceptRootDomain reports whether a root domain the server reported can bound the org
+// host and issuer checks. It must be the server host, a parent of it, or a sibling under
+// the server's parent domain: SaaS serves the API on api.spectrocloud.com and orgs on
+// <org>.console.spectrocloud.com. A parent with no dot (a bare TLD) never counts.
+func acceptRootDomain(serverHost, root string) bool {
+	if root == "" || !domainRE.MatchString(root) {
+		return false
+	}
+	if hostUnder(serverHost, root) {
+		return true
+	}
+	_, parent, ok := strings.Cut(serverHost, ".")
+	return ok && strings.Contains(parent, ".") && net.ParseIP(serverHost) == nil && hostUnder(root, parent)
+}
+
+// NoUIDError means the org host answered but published no tenant UID. Tenants whose only
+// SSO is their own IdP publish the org name where others publish the UID.
+type NoUIDError struct {
+	OrgBase    string // scheme://host of the org, which serves the auth API
+	Org        string
+	RootDomain string
+	ServerHost string
+}
+
+func (e *NoUIDError) Error() string {
+	return fmt.Sprintf("%s does not publish the tenant UID for %q: pass --tenant <tenant UID>, which your Palette platform team can give you", e.OrgBase, e.Org)
+}
+
+// SameInstall reports whether an issuer or API URL belongs to the installation the org was
+// found on, so a session saved for it may ask that installation about the org.
+func (e *NoUIDError) SameInstall(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), e.ServerHost) || hostUnder(u.Hostname(), e.RootDomain)
+}
+
 // Resolve turns a server URL and an optional tenant (org name or UID) into the issuer,
 // client id and API URL for a login. It makes only unauthenticated calls.
 func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resolved, error) {
@@ -230,7 +268,7 @@ func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resol
 	if IsTenantUID(tenant) {
 		uid = tenant
 		// The root domain bounds the issuer host check; learn it when the server says.
-		if o, err := FetchOrg(ctx, hc, base); err == nil && o.RootDomain != "" && domainRE.MatchString(o.RootDomain) && hostUnder(bu.Hostname(), o.RootDomain) {
+		if o, err := FetchOrg(ctx, hc, base); err == nil && acceptRootDomain(bu.Hostname(), o.RootDomain) {
 			rootDomain = o.RootDomain
 		}
 	} else {
@@ -244,7 +282,7 @@ func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resol
 			}
 			return res, err
 		}
-		if root.RootDomain != "" && domainRE.MatchString(root.RootDomain) && hostUnder(bu.Hostname(), root.RootDomain) {
+		if acceptRootDomain(bu.Hostname(), root.RootDomain) {
 			rootDomain = root.RootDomain
 		}
 		org := root
@@ -281,9 +319,29 @@ func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resol
 		var ok bool
 		uid, ok = org.TenantUID()
 		if !ok {
-			return res, fmt.Errorf("%s does not publish the tenant UID for %q: pass --tenant <tenant UID> (the last path element of the OIDC issuer URL in an OIDC kubeconfig from any cluster) or --from-kubeconfig <file>", orgBase, res.Org)
+			return res, &NoUIDError{OrgBase: orgBase, Org: res.Org, RootDomain: rootDomain, ServerHost: bu.Hostname()}
 		}
 	}
+	return finishResolve(ctx, hc, res, orgBase, uid, rootDomain, bu.Hostname())
+}
+
+// ResolveHidden finishes a Resolve that stopped with e, once the tenant UID is known. It
+// verifies the UID and discovers the issuer on the org host Resolve found, and bounds the
+// issuer by the server host and root domain the first pass accepted.
+func ResolveHidden(ctx context.Context, hc *http.Client, server string, e *NoUIDError, uid string) (Resolved, error) {
+	base, err := NormalizeServer(server)
+	if err != nil {
+		return Resolved{}, err
+	}
+	bu, _ := url.Parse(base)
+	if !IsTenantUID(uid) {
+		return Resolved{}, fmt.Errorf("invalid tenant UID %q", uid)
+	}
+	res := Resolved{Server: base, Org: e.Org}
+	return finishResolve(ctx, hc, res, e.OrgBase, uid, e.RootDomain, bu.Hostname())
+}
+
+func finishResolve(ctx context.Context, hc *http.Client, res Resolved, orgBase, uid, rootDomain, serverHost string) (Resolved, error) {
 	res.UID = uid
 	if err := VerifyTenant(ctx, hc, orgBase, uid); err != nil {
 		return res, err
@@ -299,8 +357,8 @@ func Resolve(ctx context.Context, hc *http.Client, server, tenant string) (Resol
 	if iu.Scheme != "https" && !(iu.Scheme == "http" && IsLoopbackHost(iu.Hostname())) {
 		return res, fmt.Errorf("issuer %s must use https", issuer)
 	}
-	if !strings.EqualFold(iu.Hostname(), bu.Hostname()) && !hostUnder(iu.Hostname(), rootDomain) {
-		return res, fmt.Errorf("issuer host %s is not %s or under %s: refusing to log in there", iu.Hostname(), bu.Hostname(), rootDomain)
+	if !strings.EqualFold(iu.Hostname(), serverHost) && !hostUnder(iu.Hostname(), rootDomain) {
+		return res, fmt.Errorf("issuer host %s is not %s or under %s: refusing to log in there", iu.Hostname(), serverHost, rootDomain)
 	}
 	res.Issuer = issuer
 	res.APIURL = iu.Scheme + "://" + iu.Host
@@ -359,4 +417,70 @@ func (c *Client) Orgs(ctx context.Context) ([]OrgSummary, error) {
 		out = append(out, OrgSummary{Name: o.Name, AuthType: o.AuthType})
 	}
 	return out, nil
+}
+
+// authReply is the token reply of /v1/auth/authenticate and /v1/auth/org/<org>/switch.
+type authReply struct {
+	Authorization string `json:"Authorization"`
+}
+
+func tokenFrom(b []byte, what string) (string, error) {
+	var r authReply
+	if err := json.Unmarshal(b, &r); err != nil || r.Authorization == "" {
+		// A reply without a token is most likely a second factor request.
+		return "", fmt.Errorf("%s returned no session token (multi-factor login is not supported here)", what)
+	}
+	return r.Authorization, nil
+}
+
+// SwitchOrg trades the client's session for a session in org, as the console's tenant
+// switcher does. It works only when the account is a member of org.
+func (c *Client) SwitchOrg(ctx context.Context, org string) (string, error) {
+	b, err := c.do(ctx, http.MethodPost, "/v1/auth/org/"+url.PathEscape(org)+"/switch", "", []byte("{}"))
+	if err != nil {
+		return "", err
+	}
+	return tokenFrom(b, "switch to "+org)
+}
+
+// Authenticate logs in to org with an email and password, as the console's "Use your
+// password" form does, and returns the session token. Neither the password nor the reply
+// body ever appears in an error.
+func Authenticate(ctx context.Context, hc *http.Client, base, email, password, org string) (string, error) {
+	body, err := json.Marshal(map[string]string{"emailId": email, "password": password, "org": org})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/v1/auth/authenticate", strings.NewReader(string(body)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// Never follow a redirect: a 307 or 308 would resend the password to wherever it points.
+	noRedirect := *httpOrDefault(hc)
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("reach %s: %w", base, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return "", fmt.Errorf("%s rejected the email or password for %q", base, org)
+	case resp.StatusCode/100 == 3:
+		return "", fmt.Errorf("%s/v1/auth/authenticate redirected (HTTP %d): not sending the password there", base, resp.StatusCode)
+	case resp.StatusCode/100 != 2:
+		return "", fmt.Errorf("%s/v1/auth/authenticate: HTTP %d", base, resp.StatusCode)
+	}
+	return tokenFrom(b, "password login")
+}
+
+// MeWith reads /v1/users/me with a fixed session token.
+func MeWith(ctx context.Context, hc *http.Client, base, token string) (Me, error) {
+	c := &Client{BaseURL: base, HTTP: httpOrDefault(hc), Token: func() (string, error) { return token, nil }}
+	return c.Me(ctx)
 }
