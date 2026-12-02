@@ -360,9 +360,9 @@ func candidates(e Entry) []string {
 	return out
 }
 
-func pickContext(cfg *api.Config, recs []Record, e Entry) string {
+func pickContext(cfg *api.Config, recs []Record, e Entry, reserved map[string]bool) string {
 	taken := func(n string) bool {
-		if cfg.Contexts[n] != nil || cfg.Clusters[n] != nil {
+		if reserved[n] || cfg.Contexts[n] != nil || cfg.Clusters[n] != nil {
 			return true
 		}
 		for _, r := range recs {
@@ -481,7 +481,7 @@ type Result struct {
 
 // upsertOne applies one item to cfg and recs in memory. It changes neither when it returns
 // an error. It returns the new record list.
-func upsertOne(cfg *api.Config, recs []Record, e Entry, source []byte, now time.Time) (Record, []Record, error) {
+func upsertOne(cfg *api.Config, recs []Record, e Entry, source []byte, now time.Time, reserved map[string]bool) (Record, []Record, error) {
 	e.Tenant = normTenant(e.Tenant)
 	if e.UID == "" || e.Cluster == "" {
 		return Record{}, recs, errors.New("entry needs a cluster name and UID")
@@ -532,12 +532,12 @@ func upsertOne(cfg *api.Config, recs []Record, e Entry, source []byte, now time.
 			}
 		} else {
 			rec = Record{Entry: e, AddedAt: now.UTC()}
-			rec.Context = pickContext(cfg, recs, e)
+			rec.Context = pickContext(cfg, recs, e, reserved)
 		}
 	}
 	if rec.Context == "" {
 		// The old name is no longer ours (the user re-pointed it). Take a fresh free one.
-		rec.Context = pickContext(cfg, recs, e)
+		rec.Context = pickContext(cfg, recs, e, reserved)
 	}
 	// The record's old user is not claimed by "another" record: it is ours being replaced.
 	rec.User = pickUser(cfg, recs, e.Tenant, e.IssuerID)
@@ -601,9 +601,17 @@ func UpsertAll(kubeconfigPath, registryPath string, items []Item, now time.Time)
 		return nil, err
 	}
 	file := absPath(kubeconfigPath)
+	// kubectl lists this file ahead of the admin one, so a name used there must stay free
+	// here: taking it would move an open admin terminal to another cluster.
+	reserved := map[string]bool{}
+	if admin, err := loadKubeconfig(filepath.Join(filepath.Dir(registryPath), AdminFileName)); err == nil {
+		for n := range admin.Contexts {
+			reserved[n] = true
+		}
+	}
 	ok := 0
 	for i, it := range items {
-		rec, next, err := upsertOne(cfg, recs, it.Entry, it.Source, now)
+		rec, next, err := upsertOne(cfg, recs, it.Entry, it.Source, now, reserved)
 		if err != nil {
 			results[i].Err = err
 			continue

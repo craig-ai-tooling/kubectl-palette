@@ -359,7 +359,17 @@ func (a *App) removeEntryContexts(entry string) int {
 	if err != nil {
 		a.warnf("could not remove the contexts of %s from %s: %v\n  later: kubectl palette contexts remove --all --all-tenants", entry, shortPath(a.Paths.ContextFile()), err)
 	}
+	a.removeEntryAdmin(entry)
 	return deletedCount(recs)
+}
+
+// removeEntryAdmin removes every admin context of one tenant entry. A failure is a warning.
+func (a *App) removeEntryAdmin(entry string) {
+	cs, err := a.removeAdminContexts(func(c kubectx.AdminContext) bool { return c.Tenant == entry })
+	if err != nil {
+		a.warnf("could not remove the admin contexts of %s: %v", entry, err)
+	}
+	a.printAdminRemoved(cs)
 }
 
 // --- the contexts command ---
@@ -401,7 +411,11 @@ func (a *App) contextsList(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(recs) == 0 {
+	admins, err := kubectx.ListAdmin(a.Paths.AdminContextFile())
+	if err != nil {
+		return err
+	}
+	if len(recs) == 0 && len(admins) == 0 {
 		fmt.Fprintln(a.Stderr, "no contexts yet: they are added at login and as you use clusters")
 		return nil
 	}
@@ -413,6 +427,9 @@ func (a *App) contextsList(args []string) error {
 			line += "\t" + shortPath(r.File)
 		}
 		fmt.Fprintln(tw, line)
+	}
+	for _, c := range admins {
+		fmt.Fprintf(tw, "%s\t%s\t%s/%s\tadmin, %s\n", c.Context, c.Tenant, c.Project, c.Cluster, shortPath(a.Paths.AdminContextFile()))
 	}
 	return tw.Flush()
 }
@@ -497,22 +514,32 @@ func (a *App) contextsRemove(args []string) error {
 		return errors.New("--all-tenants goes with --all")
 	}
 	var match func(kubectx.Record) bool
+	var matchAdmin func(kubectx.AdminContext) bool
 	var missing []string
 	switch {
 	case *all && *allTenants:
 		match = func(kubectx.Record) bool { return true }
+		matchAdmin = func(kubectx.AdminContext) bool { return true }
 	case *all:
 		entry, err := a.entryOrOrphan(*tenant)
 		if err != nil {
 			return err
 		}
 		match = func(r kubectx.Record) bool { return r.Tenant == entry }
+		matchAdmin = func(c kubectx.AdminContext) bool { return c.Tenant == entry }
 	default:
 		recs, err := kubectx.ListFor(a.Paths.ContextFile(), a.Paths.ContextRegistry())
 		if err != nil {
 			return err
 		}
+		admins, err := kubectx.ListAdmin(a.Paths.AdminContextFile())
+		if err != nil {
+			return err
+		}
 		known := map[string]bool{}
+		for _, c := range admins {
+			known[c.Context] = true
+		}
 		for _, r := range recs {
 			known[r.Context] = true
 		}
@@ -525,12 +552,19 @@ func (a *App) contextsRemove(args []string) error {
 			}
 		}
 		match = func(r kubectx.Record) bool { return want[r.Context] }
+		matchAdmin = func(c kubectx.AdminContext) bool { return want[c.Context] }
 	}
+	// Admin access must be removable also when the user's own kubeconfig does not parse.
+	admins, aerr := a.removeAdminContexts(matchAdmin)
 	removed, err := a.removeContexts(match)
+	err = errors.Join(aerr, err)
+	if err == nil && (len(removed) > 0 || len(admins) == 0) {
+		a.printRemoved(removed)
+	}
+	a.printAdminRemoved(admins)
 	if err != nil {
 		return err
 	}
-	a.printRemoved(removed)
 	if len(missing) > 0 {
 		return fmt.Errorf("no such context recorded by this plugin: %s (see: kubectl palette contexts)", strings.Join(missing, ", "))
 	}
@@ -554,6 +588,15 @@ func (a *App) entryOrOrphan(flagVal string) (string, error) {
 	}
 	for _, r := range recs {
 		if r.Tenant == lower {
+			return lower, nil
+		}
+	}
+	admins, err := kubectx.ListAdmin(a.Paths.AdminContextFile())
+	if err != nil {
+		return "", err
+	}
+	for _, c := range admins {
+		if c.Tenant == lower {
 			return lower, nil
 		}
 	}
@@ -604,7 +647,7 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 		}
 	}
 	entry, indexed := "", false
-	live := map[string]bool{}
+	live, canAdmin := map[string]bool{}, map[string]bool{}
 	if *tenant != "" {
 		if _, ok := config.MatchEntry(entries, *tenant); !ok {
 			// No saved entry of that name: only the orphan cleanup applies.
@@ -624,7 +667,7 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 			}
 			entry, indexed = a.Paths.Entry(), true
 			for _, c := range idx.Clusters {
-				live[c.UID] = true
+				live[c.UID], canAdmin[c.UID] = true, c.CanAdmin()
 			}
 		}
 	}
@@ -637,9 +680,19 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 		}
 		return !indexed || r.Tenant != entry || live[r.UID]
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		a.printRemoved(removed)
 	}
-	a.printRemoved(removed)
-	return nil
+	admins, aerr := a.removeAdminContexts(func(c kubectx.AdminContext) bool {
+		if !contains(entries, c.Tenant) {
+			return true
+		}
+		// A config that cannot be read proves nothing, so its contexts stay.
+		if id, ok := ids[c.Tenant]; ok && id != c.IssuerID {
+			return true
+		}
+		return indexed && c.Tenant == entry && !canAdmin[c.UID]
+	})
+	a.printAdminRemoved(admins)
+	return errors.Join(err, aerr)
 }

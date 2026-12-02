@@ -128,6 +128,10 @@ func (p Paths) ContextFile() string { return p.contextFile }
 // entries share it.
 func (p Paths) ContextRegistry() string { return filepath.Join(p.Root().Home, "contexts.json") }
 
+// AdminContextFile holds the admin contexts of every entry. It is never the user's own
+// kubeconfig, and it holds no credential.
+func (p Paths) AdminContextFile() string { return filepath.Join(p.Root().Home, "admin-contexts.yaml") }
+
 // ForTenant returns the paths of one entry. DefaultEntry (or "") is the flat layout. It
 // does not check the name or that the entry exists.
 func (p Paths) ForTenant(name string) Paths {

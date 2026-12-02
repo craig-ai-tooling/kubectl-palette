@@ -333,6 +333,16 @@ func (a *App) logout(args []string) error {
 			failed = true
 		}
 	}
+	var admins []kubectx.AdminContext
+	if *all {
+		a.Paths = root
+		var err error
+		if admins, err = a.removeAdminContexts(func(kubectx.AdminContext) bool { return true }); err != nil {
+			a.warnf("could not remove admin contexts: %v", err)
+			failed = true
+		}
+		a.printAdminRemoved(admins)
+	}
 	if *all && !*keep {
 		// Records of an entry that no longer exists go too, also when no entry is saved.
 		a.Paths = root
@@ -346,7 +356,7 @@ func (a *App) logout(args []string) error {
 				fmt.Fprintf(a.Stderr, "left %s in place (you changed it), no longer tracked\n", r.Record.Context)
 			}
 		}
-		if len(names) == 0 && len(rest) == 0 {
+		if len(names) == 0 && len(rest) == 0 && len(admins) == 0 {
 			fmt.Fprintln(a.Stderr, "nothing to log out of")
 			return nil
 		}
@@ -371,6 +381,9 @@ func (a *App) logoutEntry(root config.Paths, name string, keepContexts bool) (co
 	// asked not to. A failure here is a warning: it must not block the logout.
 	if !keepContexts {
 		contexts = a.removeEntryContexts(name)
+	} else {
+		// The admin credential goes with the logout, so its contexts could only fail.
+		a.removeEntryAdmin(name)
 	}
 	var errs []error
 	if err := a.sessionMgr().Delete(); err != nil {
