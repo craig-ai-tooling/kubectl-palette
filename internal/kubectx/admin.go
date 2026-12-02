@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 
 	"k8s.io/client-go/tools/clientcmd/api"
@@ -16,6 +17,9 @@ import (
 
 // AdminCommand is the plugin command an admin user entry runs.
 const AdminCommand = "admin-credential"
+
+// AdminFileName is the admin context file, next to the registry.
+const AdminFileName = "admin-contexts.yaml"
 
 // AdminSuffix ends every admin context name, so admin access is visible in the name.
 const AdminSuffix = "-admin"
@@ -31,14 +35,23 @@ func adminArgs(e Entry) []string {
 		"--project", e.Project, "--cluster", e.Cluster, "--uid", e.UID}
 }
 
-// adminEntry reads the cluster back from an entry this package wrote. Anything else in the
-// file, including an entry the user changed, is not ours.
+// adminID names the cluster and user entries. kubectl merges files entry by entry, so a
+// plain name could pair our user with another file's server. No other tool uses this form.
+func adminID(e Entry) string { return "palette-admin:" + e.Tenant + ":" + e.UID }
+
+// adminLock is not <file>.lock: kubectl creates and removes that one itself.
+func adminLock(file string) string {
+	return filepath.Join(filepath.Dir(file), ".admin-contexts")
+}
+
+// adminEntry reads the cluster back from an entry this package wrote, also when the user
+// renamed the context. Anything else in the file is not ours.
 func adminEntry(cfg *api.Config, name string) (Entry, bool) {
 	c := cfg.Contexts[name]
-	if c == nil || c.Cluster != name || c.AuthInfo != name || cfg.Clusters[name] == nil {
+	if c == nil || c.Cluster != c.AuthInfo {
 		return Entry{}, false
 	}
-	u := cfg.AuthInfos[name]
+	u := cfg.AuthInfos[c.AuthInfo]
 	if u == nil || u.Exec == nil || u.Exec.Command != ExecCommand || len(u.Exec.Args) != 11 {
 		return Entry{}, false
 	}
@@ -49,7 +62,7 @@ func adminEntry(cfg *api.Config, name string) (Entry, bool) {
 			return Entry{}, false
 		}
 	}
-	return e, true
+	return e, c.AuthInfo == adminID(e)
 }
 
 func listAdmin(cfg *api.Config) []AdminContext {
@@ -90,10 +103,9 @@ func AdminCredential(source []byte) (cert, key []byte, token string, err error) 
 }
 
 // UpsertAdmin adds or refreshes the admin context of e in file and returns its name. source
-// is the cluster's admin kubeconfig; only its cluster entry is copied. The other kubeconfig
-// in the same $KUBECONFIG list is sharedFile: its names are never reused, because kubectl
-// merges the files and the first one wins.
-func UpsertAdmin(file, sharedFile string, e Entry, source []byte) (name string, added bool, err error) {
+// is the cluster's admin kubeconfig; only its cluster entry is copied. others are the
+// kubeconfigs kubectl may merge with file: their context names are never reused.
+func UpsertAdmin(file string, others []string, e Entry, source []byte) (name string, added bool, err error) {
 	e.Tenant = normTenant(e.Tenant)
 	if e.UID == "" || e.Cluster == "" || e.IssuerID == "" {
 		return "", false, errors.New("entry needs a cluster name, a UID and an issuer id")
@@ -105,7 +117,7 @@ func UpsertAdmin(file, sharedFile string, e Entry, source []byte) (name string, 
 	if err != nil {
 		return "", false, errors.New("the admin kubeconfig cannot be read")
 	}
-	unlock, err := lockRegistry(file)
+	unlock, err := lockRegistry(adminLock(file))
 	if err != nil {
 		return "", false, err
 	}
@@ -114,26 +126,31 @@ func UpsertAdmin(file, sharedFile string, e Entry, source []byte) (name string, 
 	if err != nil {
 		return "", false, err
 	}
-	shared, err := loadKubeconfig(sharedFile)
-	if err != nil {
-		shared = api.NewConfig() // not ours to fix, and nothing is written to it
+	used := map[string]bool{}
+	for _, o := range others {
+		if absPath(o) == absPath(file) {
+			continue
+		}
+		if k, err := loadKubeconfig(o); err == nil {
+			for n := range k.Contexts {
+				used[n] = true
+			}
+		}
 	}
 	for _, c := range listAdmin(cfg) {
-		if c.Tenant == e.Tenant && c.UID == e.UID && shared.Contexts[c.Context] == nil &&
-			shared.Clusters[c.Context] == nil && shared.AuthInfos[c.Context] == nil {
-			name = c.Context
+		if c.Tenant != e.Tenant || c.UID != e.UID {
+			continue
 		}
+		if used[c.Context] {
+			// Another file took the name since. kubectl would pick that one.
+			delete(cfg.Contexts, c.Context)
+			continue
+		}
+		name, ns = c.Context, cfg.Contexts[c.Context].Namespace
 	}
 	if name == "" {
 		added = true
-		taken := func(n string) bool {
-			for _, k := range []*api.Config{cfg, shared} {
-				if k.Contexts[n] != nil || k.Clusters[n] != nil || k.AuthInfos[n] != nil {
-					return true
-				}
-			}
-			return false
-		}
+		taken := func(n string) bool { return used[n] || cfg.Contexts[n] != nil }
 		cands := candidates(e)
 		for _, c := range cands {
 			if !taken(c + AdminSuffix) {
@@ -147,26 +164,27 @@ func UpsertAdmin(file, sharedFile string, e Entry, source []byte) (name string, 
 			}
 		}
 	}
+	id := adminID(e)
 	cl := src.DeepCopy()
 	cl.LocationOfOrigin = ""
-	cfg.Clusters[name] = cl
-	cfg.AuthInfos[name] = &api.AuthInfo{Exec: &api.ExecConfig{
+	cfg.Clusters[id] = cl
+	cfg.AuthInfos[id] = &api.AuthInfo{Exec: &api.ExecConfig{
 		APIVersion: "client.authentication.k8s.io/v1beta1", Command: ExecCommand, Args: adminArgs(e),
 		InteractiveMode: api.NeverExecInteractiveMode,
 	}}
-	if old := cfg.Contexts[name]; old != nil {
-		ns = old.Namespace
-	}
-	cfg.Contexts[name] = &api.Context{Cluster: name, AuthInfo: name, Namespace: ns}
+	cfg.Contexts[name] = &api.Context{Cluster: id, AuthInfo: id, Namespace: ns}
+	// Every hooked shell lists this file. A current-context in it would start them as admin.
+	cfg.CurrentContext = ""
 	return name, added, saveKubeconfigFn(file, cfg)
 }
 
-// RemoveAdmin deletes the admin contexts match accepts and returns them.
+// RemoveAdmin deletes the admin contexts match accepts and returns them. A file with
+// nothing left in it is deleted.
 func RemoveAdmin(file string, match func(AdminContext) bool) ([]AdminContext, error) {
 	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	unlock, err := lockRegistry(file)
+	unlock, err := lockRegistry(adminLock(file))
 	if err != nil {
 		return nil, err
 	}
@@ -177,23 +195,28 @@ func RemoveAdmin(file string, match func(AdminContext) bool) ([]AdminContext, er
 	}
 	var out []AdminContext
 	for _, c := range listAdmin(cfg) {
-		if !match(c) {
-			continue
+		if match(c) {
+			delete(cfg.Contexts, c.Context)
+			out = append(out, c)
 		}
-		delete(cfg.Contexts, c.Context)
-		delete(cfg.AuthInfos, c.Context)
-		if !clusterUsed(cfg, c.Context) {
-			delete(cfg.Clusters, c.Context)
-		}
-		if cfg.CurrentContext == c.Context {
-			cfg.CurrentContext = ""
-		}
-		out = append(out, c)
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
-	if err := saveKubeconfigFn(file, cfg); err != nil {
+	for _, c := range out {
+		id := adminID(c.Entry)
+		delete(cfg.AuthInfos, id)
+		if !clusterUsed(cfg, id) {
+			delete(cfg.Clusters, id)
+		}
+	}
+	cfg.CurrentContext = ""
+	if len(cfg.Contexts)+len(cfg.Clusters)+len(cfg.AuthInfos) == 0 {
+		err = os.Remove(file)
+	} else {
+		err = saveKubeconfigFn(file, cfg)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return out, nil

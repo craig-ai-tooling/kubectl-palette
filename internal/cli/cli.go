@@ -919,6 +919,10 @@ func (a *App) current() error {
 	if pin := a.terminalPin(kc); pin != "" {
 		return a.currentPinned(pin, kc)
 	}
+	// The shell hook may have added the admin file after a single cluster file.
+	if l := filepath.SplitList(kc); len(l) == 2 && absOr(l[1]) == absOr(a.Paths.AdminContextFile()) {
+		kc = l[0]
+	}
 	kube := a.Paths.Root().KubeDir
 	rel, err := filepath.Rel(kube, kc)
 	if kc == "" || err != nil || strings.Contains(kc, string(os.PathListSeparator)) || strings.HasPrefix(rel, "..") {
@@ -1012,7 +1016,7 @@ func (a *App) shellInit(args []string) error {
 	}
 	fmt.Fprint(a.Stdout, s)
 	if a.contextsEnabled() {
-		fmt.Fprint(a.Stdout, shell.AddKubeconfig(absOr(a.Paths.ContextFile()), absOr(a.Paths.AdminContextFile())))
+		fmt.Fprint(a.Stdout, shell.AddKubeconfig(strings.Join(a.defaultKubeconfigs(), string(os.PathListSeparator)), absOr(a.Paths.AdminContextFile())))
 	}
 	if !a.completerInstalled() {
 		// stderr, because stdout is eval'd by the shell.

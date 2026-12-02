@@ -333,6 +333,16 @@ func (a *App) logout(args []string) error {
 			failed = true
 		}
 	}
+	var admins []kubectx.AdminContext
+	if *all {
+		a.Paths = root
+		var err error
+		if admins, err = a.removeAdminContexts(func(kubectx.AdminContext) bool { return true }); err != nil {
+			a.warnf("could not remove admin contexts: %v", err)
+			failed = true
+		}
+		a.printAdminRemoved(admins)
+	}
 	if *all && !*keep {
 		// Records of an entry that no longer exists go too, also when no entry is saved.
 		a.Paths = root
@@ -341,11 +351,6 @@ func (a *App) logout(args []string) error {
 			a.warnf("could not remove contexts: %v", err)
 		}
 		removed += deletedCount(rest)
-		admins, err := a.removeAdminContexts(func(kubectx.AdminContext) bool { return true })
-		if err != nil {
-			a.warnf("could not remove admin contexts: %v", err)
-		}
-		a.printAdminRemoved(admins)
 		for _, r := range rest {
 			if !r.EntriesDeleted {
 				fmt.Fprintf(a.Stderr, "left %s in place (you changed it), no longer tracked\n", r.Record.Context)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/index"
@@ -17,10 +19,42 @@ func (a *App) adminFileListed() string {
 	if !a.contextsEnabled() {
 		return ""
 	}
-	if _, err := os.Stat(f); err != nil {
+	if cs, err := kubectx.ListAdmin(f); err != nil || len(cs) == 0 {
 		return ""
 	}
 	return f
+}
+
+// defaultKubeconfigs is what kubectl reads with no $KUBECONFIG, then the context file when
+// that is another one.
+func (a *App) defaultKubeconfigs() []string {
+	ctx := absOr(a.Paths.ContextFile())
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return []string{ctx}
+	}
+	def := filepath.Join(home, ".kube", "config")
+	if def == ctx {
+		return []string{ctx}
+	}
+	return []string{def, ctx}
+}
+
+// ensureDefaultExists creates an empty context file when the user has none. kubectl saves
+// changes to the first listed file that exists; without one that is the admin file, and a
+// `kubectl config set-credentials` would put a secret there.
+func ensureDefaultExists(file string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // recordAdminContext adds the cluster to the admin context file and returns the context
@@ -36,10 +70,14 @@ func (a *App) recordAdminContext(c index.Cluster, path string) string {
 		return ""
 	}
 	file := a.Paths.AdminContextFile()
-	name, added, err := kubectx.UpsertAdmin(file, a.Paths.ContextFile(), a.ctxEntry(c), src)
+	others := append(a.defaultKubeconfigs(), filepath.SplitList(a.getenv("KUBECONFIG"))...)
+	name, added, err := kubectx.UpsertAdmin(file, others, a.ctxEntry(c), src)
 	if err != nil {
 		a.warnf("could not add an admin context for %s, using its own file: %v", c.Ref(), err)
 		return ""
+	}
+	if err := ensureDefaultExists(a.Paths.ContextFile()); err != nil {
+		a.warnf("could not create %s, so kubectl config may save into %s: %v", shortPath(a.Paths.ContextFile()), shortPath(file), err)
 	}
 	if added {
 		fmt.Fprintf(a.Stderr, "added admin context %s to %s (new terminals with the shell hook list it)\n", name, shortPath(file))
@@ -63,11 +101,29 @@ func (a *App) dropAdminFile(e kubectx.Entry) error {
 	if e.Tenant != config.DefaultEntry && config.ValidEntryName(e.Tenant) != nil {
 		return nil
 	}
-	p, err := a.Paths.Root().ForTenant(e.Tenant).ClusterFile(e.Project, e.Cluster, true)
-	if err != nil || config.CachedUID(p) != e.UID {
-		return nil
+	var errs []error
+	for _, p := range adminFilesFor(a.Paths.Root().ForTenant(e.Tenant), e.UID) {
+		errs = append(errs, config.RemoveCluster(p))
 	}
-	return config.RemoveCluster(p)
+	return errors.Join(errs...)
+}
+
+// adminFilesFor finds a cluster's cached admin kubeconfigs by UID. The path holds the
+// project name, which changes when a project is renamed or its name could not be read.
+func adminFilesFor(p config.Paths, uid string) []string {
+	var out []string
+	projects, _ := os.ReadDir(p.KubeDir)
+	for _, pr := range projects {
+		dir := filepath.Join(p.KubeDir, pr.Name(), config.AdminDir)
+		files, _ := os.ReadDir(dir)
+		for _, f := range files {
+			path := filepath.Join(dir, f.Name())
+			if uid != "" && strings.HasSuffix(f.Name(), ".yaml") && config.CachedUID(path) == uid {
+				out = append(out, path)
+			}
+		}
+	}
+	return out
 }
 
 func (a *App) printAdminRemoved(cs []kubectx.AdminContext) {
@@ -91,7 +147,7 @@ type adminCredentialStatus struct {
 	Key   string `json:"clientKeyData,omitempty"`
 }
 
-// adminCredential is what an admin context runs. It makes no API call: it hands out the
+// adminCredential is what an admin context runs. It makes no API call itself (a stale index starts a background sync): it hands out the
 // cached admin credential only while the saved login is the one the context was made for
 // and the index shows the admin permission. Anything else refuses, and a lost permission
 // deletes the cached file, as `use --admin` does.
@@ -143,12 +199,15 @@ func (a *App) adminCredential(args []string) error {
 		}
 		return fmt.Errorf("you do not hold %s on %s/%s, or the cluster is gone", index.AdminPermission, e.Project, e.Cluster)
 	}
-	path, err := a.Paths.ClusterFile(c.Project, c.Name, true)
-	if err != nil {
-		return err
-	}
-	if config.CachedUID(path) != c.UID {
+	again = fmt.Sprintf("run: kubectl palette use %s --admin --tenant %s", c.Ref(), e.Tenant)
+	paths := adminFilesFor(a.Paths, c.UID)
+	if len(paths) == 0 {
 		return fmt.Errorf("no cached admin kubeconfig for %s: %s", c.Ref(), again)
+	}
+	path := paths[0]
+	// A file from before a project rename can linger. Prefer the one `use` keeps current.
+	if cur, err := a.Paths.ClusterFile(c.Project, c.Name, true); err == nil && config.CachedUID(cur) == c.UID {
+		path = cur
 	}
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -187,5 +246,5 @@ func (a *App) currentAdmin(name string, files []string) (kubectx.AdminContext, b
 // adminKubeconfigList is the $KUBECONFIG of a terminal that targets no cluster but still
 // lists the admin contexts.
 func (a *App) adminKubeconfigList(adminFile string) string {
-	return absOr(a.Paths.ContextFile()) + string(os.PathListSeparator) + adminFile
+	return strings.Join(append(a.defaultKubeconfigs(), adminFile), string(os.PathListSeparator))
 }

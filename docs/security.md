@@ -134,13 +134,19 @@ from any of them.
   cached file.
 - The credential goes to stdout for kubectl only. It never reaches stderr or an error.
 - The check reads the local index. A permission revoked in Palette takes effect at the next
-  sync. The certificate itself stays valid until the cluster rotates it.
+  sync, so it goes unnoticed while the session is expired. The certificate itself stays
+  valid until the cluster rotates it.
 - Any process running as the user could already read the cached admin file. The context
   makes it easier to reach by name, which is why the name ends in `-admin`.
-- A name in the user's own kubeconfig is never reused, so an admin context cannot take the
-  place of one of theirs when kubectl merges the files.
+- Admin and normal contexts never take each other's names, whichever is added first, so an
+  open admin terminal cannot move to another cluster. A name the user adds by hand later
+  can still hide an admin context.
+- Its `current-context` is cleared on every save. Its lock is `.admin-contexts.lock`, because
+  kubectl uses `<file>.lock` itself.
 - Removing an admin context deletes the cached admin file. `logout` removes them all.
-- Admin mode still never writes the user's own kubeconfig.
+- Admin mode never changes the user's own kubeconfig. When there is none it creates an empty
+  one (mode 600): kubectl saves to the first listed file that exists, and without it that
+  would be the admin file.
 
 ### 3d. Passwords, only to find a tenant UID
 - `login` may ask for a Palette email and password only when the tenant publishes no UID,

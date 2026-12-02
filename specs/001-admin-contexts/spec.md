@@ -57,9 +57,10 @@ An admin runs `use store-0589 --admin` once. From then on any terminal, and k9s 
 - **FR-001**: `use --admin` MUST add an admin context, named with the suffix `-admin`.
 - **FR-002**: No certificate, key or token may be written to the admin context file or to the user's kubeconfig.
 - **FR-003**: Every use MUST check the saved login, the cluster UID and the admin permission before a credential is handed out.
-- **FR-004**: Using an admin context MUST make no Palette API call and MUST NOT download a kubeconfig.
-- **FR-005**: The user's own kubeconfig MUST NOT be changed by admin mode.
+- **FR-004**: Using an admin context MUST make no blocking Palette API call and MUST NOT download a kubeconfig. A stale index may start a background sync.
+- **FR-005**: The user's own kubeconfig MUST NOT be changed by admin mode. If it does not exist, an empty one is created, so kubectl does not save into the admin file.
 - **FR-006**: `logout` MUST remove admin contexts, also with `--keep-contexts`.
+- **FR-009**: A normal context MUST NOT take the name of an admin context.
 - **FR-007**: A user with no admin context MUST see no change to `KUBECONFIG`.
 - **FR-008**: `--no-context` and `KUBECTL_PALETTE_NO_CONTEXTS=1` MUST turn this off.
 

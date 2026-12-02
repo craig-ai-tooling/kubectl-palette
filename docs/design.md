@@ -142,13 +142,18 @@ Some tenants have only admin kubeconfigs, so the contexts above never helped the
 - `use <cluster> --admin` adds `<cluster>-admin` to `<root Home>/admin-contexts.yaml`, then
   pins the terminal: `KUBECONFIG=<pin>:<context file>:<admin file>`.
 - The user entry is an exec credential that runs `kubectl-palette admin-credential`. It
-  makes no API call. It returns the cached admin certificate only while the saved login,
+  makes no blocking API call; a stale index starts a background sync. It returns the cached admin certificate only while the saved login,
   the cluster UID and the admin permission in the index all match. Otherwise it says which
   command to run.
 - `shell-init` adds the admin file to `KUBECONFIG` of each new shell when the file exists.
   A user with no admin context keeps an unset `KUBECONFIG`.
 - There is no registry. The exec args name the cluster, so an entry is the plugin's only
-  while its args and names are exactly what it wrote.
+  while its args are exactly what it wrote. A renamed context is still tracked. The file is
+  deleted with its last context.
+- Cluster and user entries are named `palette-admin:<tenant>:<uid>`, so a merge with another
+  kubeconfig cannot pair the admin user with another server. Normal contexts never take an
+  admin context's name, because the context file is listed first.
+- The cached admin file is found by UID, so a project rename does not lose it.
 - `contexts list`, `remove` and `prune` cover admin contexts. `contexts add` does not: an
   admin kubeconfig is downloaded one at a time, on an explicit `--admin`.
 - `logout` removes them, also with `--keep-contexts`. Their credential goes with the logout.

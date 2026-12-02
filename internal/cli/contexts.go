@@ -554,12 +554,11 @@ func (a *App) contextsRemove(args []string) error {
 		match = func(r kubectx.Record) bool { return want[r.Context] }
 		matchAdmin = func(c kubectx.AdminContext) bool { return want[c.Context] }
 	}
+	// Admin access must be removable also when the user's own kubeconfig does not parse.
+	admins, aerr := a.removeAdminContexts(matchAdmin)
 	removed, err := a.removeContexts(match)
-	if err != nil {
-		return err
-	}
-	admins, err := a.removeAdminContexts(matchAdmin)
-	if len(removed) > 0 || len(admins) == 0 {
+	err = errors.Join(aerr, err)
+	if err == nil && (len(removed) > 0 || len(admins) == 0) {
 		a.printRemoved(removed)
 	}
 	a.printAdminRemoved(admins)
@@ -648,7 +647,7 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 		}
 	}
 	entry, indexed := "", false
-	live := map[string]bool{}
+	live, canAdmin := map[string]bool{}, map[string]bool{}
 	if *tenant != "" {
 		if _, ok := config.MatchEntry(entries, *tenant); !ok {
 			// No saved entry of that name: only the orphan cleanup applies.
@@ -668,7 +667,7 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 			}
 			entry, indexed = a.Paths.Entry(), true
 			for _, c := range idx.Clusters {
-				live[c.UID] = true
+				live[c.UID], canAdmin[c.UID] = true, c.CanAdmin()
 			}
 		}
 	}
@@ -681,11 +680,10 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 		}
 		return !indexed || r.Tenant != entry || live[r.UID]
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		a.printRemoved(removed)
 	}
-	a.printRemoved(removed)
-	admins, err := a.removeAdminContexts(func(c kubectx.AdminContext) bool {
+	admins, aerr := a.removeAdminContexts(func(c kubectx.AdminContext) bool {
 		if !contains(entries, c.Tenant) {
 			return true
 		}
@@ -693,8 +691,8 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 		if id, ok := ids[c.Tenant]; ok && id != c.IssuerID {
 			return true
 		}
-		return indexed && c.Tenant == entry && !live[c.UID]
+		return indexed && c.Tenant == entry && !canAdmin[c.UID]
 	})
 	a.printAdminRemoved(admins)
-	return err
+	return errors.Join(err, aerr)
 }

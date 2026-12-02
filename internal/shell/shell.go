@@ -3,6 +3,7 @@ package shell
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -17,16 +18,16 @@ const UnsetKubeconfig = "unset KUBECONFIG"
 
 // AddKubeconfig adds the admin context file to $KUBECONFIG of a new shell, once, and only
 // when the file exists, so a user with no admin context keeps an unset $KUBECONFIG. With it
-// unset kubectl reads the default file, so that one is named first.
-func AddKubeconfig(contextFile, adminFile string) string {
+// unset kubectl reads the default file, so base names that one.
+func AddKubeconfig(base, adminFile string) string {
 	return fmt.Sprintf(`if [ -f %[2]s ]; then
-  case ":${KUBECONFIG-}:" in
-    *:%[2]s:*) ;;
-    ::) export KUBECONFIG=%[1]s:%[2]s ;;
-    *) export KUBECONFIG="$KUBECONFIG":%[2]s ;;
+  case "%[3]s${KUBECONFIG-}%[3]s" in
+    *"%[3]s"%[2]s"%[3]s"*) ;;
+    "%[3]s%[3]s") export KUBECONFIG=%[1]s"%[3]s"%[2]s ;;
+    *) export KUBECONFIG="$KUBECONFIG%[3]s"%[2]s ;;
   esac
 fi
-`, Quote(contextFile), Quote(adminFile))
+`, Quote(base), Quote(adminFile), string(os.PathListSeparator))
 }
 
 // hook wraps kubectl so `kubectl palette use` can change this shell's KUBECONFIG, which a

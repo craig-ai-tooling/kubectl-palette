@@ -237,6 +237,112 @@ func TestRemoveAdminLeavesForeignEntries(t *testing.T) {
 	}
 }
 
+// Normal contexts must not take an admin name: the context file is listed first, so an open
+// admin terminal would move to the other cluster.
+func TestNormalContextNeverTakesAdminName(t *testing.T) {
+	h, _ := adminHarness(t)
+	h.setClusters(`[{"name":"alpha","uid":"ua","annotations":{"projectUid":"p1","permissions":"cluster.adminKubeconfigDownload"}},
+	 {"name":"alpha-admin","uid":"ux","annotations":{"projectUid":"p1","permissions":"cluster.get"}}]`)
+	h.mustRun(t, "sync")
+	kc := exportValue(t, h.mustRunOut(t, "use", "alpha", "--admin", "--print-env"))
+	h.mustRun(t, "use", "alpha-admin", "--print-env")
+	h.env["KUBECONFIG"] = kc
+	if out := h.mustRunOut(t, "current"); out != "Default/alpha (admin, context alpha-admin)\n" {
+		t.Fatalf("admin terminal moved: %q", out)
+	}
+	if got := strings.Join(h.contextNames(t), ","); got != "Default/alpha-admin" {
+		t.Fatal(got)
+	}
+}
+
+func TestAdminFileLifecycle(t *testing.T) {
+	h, file := adminHarness(t)
+	h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+	if _, err := os.Stat(ctxFileOf(t, h)); err != nil {
+		t.Fatal("no context file for kubectl to save to")
+	}
+	if _, err := os.Stat(file + ".lock"); err == nil {
+		t.Fatal("the lock blocks kubectl config")
+	}
+	h.mustRun(t, "logout")
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("empty admin file left behind")
+	}
+	if out := h.mustRunOut(t, "use", "--unset", "--print-env"); strings.TrimSpace(out) != "unset KUBECONFIG" {
+		t.Fatal(out)
+	}
+}
+
+func TestAdminSurvivesProjectRename(t *testing.T) {
+	h, _ := adminHarness(t)
+	h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+	old, _ := h.a.Paths.ClusterFile("Default", "alpha", true)
+	b, err := os.ReadFile(h.a.Paths.IndexFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.a.Paths.IndexFile(), []byte(strings.ReplaceAll(string(b), `"Default"`, `"Renamed"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, e := h.run(credArgs("ua")...); code != 0 || !strings.Contains(out, adminCert) {
+		t.Fatalf("%d %s", code, e)
+	}
+	h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+	h.mustRun(t, "contexts", "remove", "alpha-admin")
+	if _, err := os.Stat(old); err == nil {
+		t.Fatal("the file under the old project name survived")
+	}
+}
+
+func TestAdminRemovalSurvivesBrokenKubeconfig(t *testing.T) {
+	for _, args := range [][]string{{"contexts", "remove", "--all"}, {"contexts", "prune"}} {
+		h, file := adminHarness(t)
+		h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+		h.setClusters(`[]`)
+		if err := os.WriteFile(ctxFileOf(t, h), []byte("{not yaml"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := h.run(args...); code == 0 {
+			t.Fatal("a broken kubeconfig must still be reported")
+		}
+		if got := adminNames(t, file); got != "" {
+			t.Fatalf("%v left %s", args, got)
+		}
+	}
+}
+
+func TestPruneDropsLostAdmin(t *testing.T) {
+	h, file := adminHarness(t)
+	h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+	h.setClusters(`[{"name":"alpha","uid":"ua","annotations":{"projectUid":"p1","permissions":"cluster.get"}}]`)
+	h.mustRun(t, "contexts", "prune")
+	if got := adminNames(t, file); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestLogoutAllKeepRemovesOrphanAdmin(t *testing.T) {
+	h, file := adminHarness(t)
+	h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+	if err := os.Remove(h.a.Paths.ConfigFile()); err != nil {
+		t.Fatal(err)
+	}
+	h.run("logout", "--all", "--keep-contexts")
+	p, _ := h.a.Paths.ClusterFile("Default", "alpha", true)
+	if _, err := os.Stat(p); err == nil || adminNames(t, file) != "" {
+		t.Fatal("orphan admin access survived")
+	}
+}
+
+func TestCurrentIgnoresAppendedAdminFile(t *testing.T) {
+	h, file := adminHarness(t)
+	kc := exportValue(t, h.mustRunOut(t, "use", "alpha", "--no-context", "--print-env"))
+	h.env["KUBECONFIG"] = kc + string(os.PathListSeparator) + file
+	if out := h.mustRunOut(t, "current"); out != "Default/alpha (oidc)\n" {
+		t.Fatal(out)
+	}
+}
+
 // The real kubectl, the real binary and a server that requires the client certificate.
 func TestAdminContextWithRealKubectl(t *testing.T) {
 	kubectl, err := exec.LookPath("kubectl")
@@ -288,6 +394,29 @@ func TestAdminContextWithRealKubectl(t *testing.T) {
 	if out, err := run(); err != nil || !strings.Contains(out, "hello kubernetes-admin") {
 		t.Fatalf("%v %s", err, out)
 	}
+	// kubectl can edit the list, a secret it saves stays out of the admin file, and a
+	// renamed context is still ours.
+	kcfg := func(kc string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(kubectl, append([]string{"config"}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "KUBECONFIG=" + kc}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("kubectl config %v: %v %s", args, err, out)
+		}
+	}
+	list := ctxFileOf(t, h) + string(os.PathListSeparator) + file
+	kcfg(list, "set-credentials", "bob", "--token=SECRET")
+	kcfg(list, "use-context", "alpha-admin")
+	if b, _ := os.ReadFile(file); strings.Contains(string(b), "SECRET") || strings.Contains(string(b), "current-context: alpha") {
+		t.Fatalf("kubectl saved into the admin file:\n%s", b)
+	}
+	kcfg(list, "set-context", "alpha-admin", "--namespace=x")
+	kcfg(file, "rename-context", "alpha-admin", "mine")
+	if got := adminNames(t, file); got != "mine" {
+		t.Fatal(got)
+	}
+	kcfg(file, "rename-context", "mine", "alpha-admin")
+
 	h.setClusters(`[{"name":"alpha","uid":"ua","annotations":{"projectUid":"p1","permissions":"cluster.get"}}]`)
 	h.mustRun(t, "sync")
 	if out, err := run(); err == nil || strings.Contains(out, "hello") {
