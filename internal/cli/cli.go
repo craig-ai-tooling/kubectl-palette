@@ -88,6 +88,7 @@ commands:
   current      show the cluster and mode for this terminal
   sync         rebuild the local cluster index: sync [--tenant <name>]
   logout       log out of one tenant or all: logout [--tenant <name>] [--all] [--keep-contexts]
+  admin-credential  exec-credential plugin used by admin contexts
   token        exec-credential plugin used by the kubeconfigs: token [--tenant <name>] [--issuer-id <id>]
   shell-init   print the shell hook: shell-init zsh|bash
   completion   tab completion for kubectl: completion install [--dir <dir>]
@@ -131,6 +132,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		err = a.login(ctx, rest)
 	case "token":
 		err = a.token(ctx, rest)
+	case "admin-credential":
+		err = a.adminCredential(rest)
 	case "tenants":
 		err = a.tenants(ctx, rest)
 	case "tenant":
@@ -652,7 +655,7 @@ func (a *App) use(ctx context.Context, args []string) error {
 	refresh := fs.Bool("refresh", false, "fetch the kubeconfig again instead of using the cached file")
 	tenant := fs.String("tenant", "", "tenant entry to use")
 	host := fs.String("host", "", "only the virtual clusters hosted by this cluster")
-	noContext := fs.Bool("no-context", false, "do not add this cluster as a context in your kubeconfig")
+	noContext := fs.Bool("no-context", false, "do not add this cluster as a context")
 	unset := fs.Bool("unset", false, "stop using a Palette cluster in this terminal (unset KUBECONFIG)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
@@ -705,6 +708,15 @@ func (a *App) use(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.Stderr, "using %s%s (%s)\n", a.entryPrefix(), c.Ref(), mode)
 	kc := path
+	if *admin && !*noContext {
+		if name := a.recordAdminContext(c, path); name != "" {
+			if v, perr := a.pinTerminal(name); perr != nil {
+				a.warnf("could not pin this terminal to context %s, using the cluster file: %v", name, perr)
+			} else {
+				kc = v
+			}
+		}
+	}
 	if !*admin && !*noContext {
 		// The terminal will list the context file itself, so the $KUBECONFIG note is moot.
 		a.envNoted = true
@@ -736,7 +748,11 @@ func (a *App) use(ctx context.Context, args []string) error {
 func (a *App) unsetKubeconfig(flagPrint bool) error {
 	if a.shouldPrintEnv(flagPrint) {
 		a.noteUnpinnedExtras()
-		fmt.Fprintln(a.Stdout, shell.UnsetKubeconfig)
+		if f := a.adminFileListed(); f != "" {
+			fmt.Fprintln(a.Stdout, shell.ExportKubeconfig(a.adminKubeconfigList(f)))
+		} else {
+			fmt.Fprintln(a.Stdout, shell.UnsetKubeconfig)
+		}
 		fmt.Fprintln(a.Stderr, "this terminal uses your own kubeconfig again")
 		return nil
 	}
@@ -995,6 +1011,9 @@ func (a *App) shellInit(args []string) error {
 		return err
 	}
 	fmt.Fprint(a.Stdout, s)
+	if a.contextsEnabled() {
+		fmt.Fprint(a.Stdout, shell.AddKubeconfig(absOr(a.Paths.ContextFile()), absOr(a.Paths.AdminContextFile())))
+	}
 	if !a.completerInstalled() {
 		// stderr, because stdout is eval'd by the shell.
 		fmt.Fprintln(a.Stderr, "kubectl-palette: tab completion is off. Run: kubectl palette completion install")

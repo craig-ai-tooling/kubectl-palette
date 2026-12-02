@@ -130,4 +130,4 @@ in a PR — that is a code change with a review, which is the point.
 - **Never invent a requirement.** Unknown → `NEEDS CLARIFICATION` → ask.
 - **Never leave the tree broken.** Build + test + lint green before you commit.
 - **Prefer editing over creating.** A new file needs a reason.
-- **Never write a token or secret into a kubeconfig.** The user's `~/.kube/config` gains only the exec-credential contexts `internal/kubectx` records, and never admin credentials. Tests must keep every context file inside `t.TempDir()`. See `docs/security.md`.
+- **Never write a token or secret into a kubeconfig.** The user's `~/.kube/config` gains only the exec-credential contexts `internal/kubectx` records, and never admin credentials. Admin contexts go in the plugin's own `admin-contexts.yaml`, which holds no credential either. Tests must keep every context file inside `t.TempDir()`. See `docs/security.md`.

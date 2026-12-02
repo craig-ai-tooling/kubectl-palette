@@ -66,7 +66,7 @@ When.
 
 - One helper records a context for `use`, `exec`, the one-cluster login selection and
   `contexts add`. It is given the tenant entry, the index cluster and the OIDC file path.
-  Admin mode never calls it and never reads an admin file for this.
+  Admin mode never calls it and never reads an admin file for this. It has its own file.
 - Fast path: if the registry already has (tenant entry, cluster UID) and the file was not
   fetched in this call, it does nothing. A warm `use` still writes no file.
 - A failure to record is a warning on stderr. The command still succeeds.
@@ -124,13 +124,37 @@ it and writes a `current-context` change to the first file in the list, so:
 - `logout` does not remove pins. Pins are never deleted automatically: kubectl skips a
   missing `KUBECONFIG` file silently, so deleting an open terminal's pin would move that
   terminal to the global `current-context` without a word. A pin is about 150 bytes.
-- `--admin`, `--no-context`, contexts turned off, or a failure to record the context fall
-  back to the cluster file, as before. Admin credentials never reach a shared file.
+- `--no-context`, contexts turned off, or a failure to record the context fall back to the
+  cluster file, as before. `--admin` pins to an admin context (below).
 - A change to the context entry itself (`kubectl config set-context --current
   --namespace x`) is written where the context lives, the shared file, and affects every
   terminal that uses that context. That is ordinary kubectl behavior.
 
-`use --unset` prints `unset KUBECONFIG`, which the shell hook evals.
+`use --unset` prints `unset KUBECONFIG`, which the shell hook evals. With an admin context
+file it prints `export KUBECONFIG=<context file>:<admin file>` instead.
+
+### Admin contexts (12/2/26)
+
+Some tenants have only admin kubeconfigs, so the contexts above never helped them, and
+`use --admin` hid every other context in that terminal. Spec:
+`specs/001-admin-contexts/spec.md`.
+
+- `use <cluster> --admin` adds `<cluster>-admin` to `<root Home>/admin-contexts.yaml`, then
+  pins the terminal: `KUBECONFIG=<pin>:<context file>:<admin file>`.
+- The user entry is an exec credential that runs `kubectl-palette admin-credential`. It
+  makes no API call. It returns the cached admin certificate only while the saved login,
+  the cluster UID and the admin permission in the index all match. Otherwise it says which
+  command to run.
+- `shell-init` adds the admin file to `KUBECONFIG` of each new shell when the file exists.
+  A user with no admin context keeps an unset `KUBECONFIG`.
+- There is no registry. The exec args name the cluster, so an entry is the plugin's only
+  while its args and names are exactly what it wrote.
+- `contexts list`, `remove` and `prune` cover admin contexts. `contexts add` does not: an
+  admin kubeconfig is downloaded one at a time, on an explicit `--admin`.
+- `logout` removes them, also with `--keep-contexts`. Their credential goes with the logout.
+- `exec --admin` uses the cluster's own file and adds no context.
+- Tested with the real kubectl against a TLS server that requires the client certificate.
+  Not checked against a live cluster, k9s or Lens.
 
 What a context depends on. Each call runs `kubectl-palette token`, so it needs the plugin
 on PATH and a valid login session. With Palette as the identity provider a token lasts up to

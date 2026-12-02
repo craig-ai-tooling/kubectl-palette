@@ -167,6 +167,10 @@ func (a *App) pinTerminal(name string) (string, error) {
 	file := absOr(a.Paths.ContextFile())
 	list := []string{pin, file}
 	seen := map[string]bool{pin: true, file: true}
+	if f := a.adminFileListed(); f != "" {
+		list = append(list, f)
+		seen[f] = true
+	}
 	for _, p := range filepath.SplitList(kc) {
 		if p == "" {
 			continue
@@ -233,6 +237,14 @@ func (a *App) currentPinned(pin, kc string) error {
 				return nil
 			}
 		}
+	}
+	if c, ok := a.currentAdmin(name, files); ok {
+		prefix := ""
+		if c.Tenant != config.DefaultEntry {
+			prefix = c.Tenant + ": "
+		}
+		fmt.Fprintf(a.Stdout, "%s%s/%s (admin, context %s)\n", prefix, c.Project, c.Cluster, name)
+		return nil
 	}
 	fmt.Fprintf(a.Stdout, "context %s (not a Palette cluster)\n", name)
 	return exitError(1)

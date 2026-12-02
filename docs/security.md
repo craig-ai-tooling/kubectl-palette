@@ -121,7 +121,28 @@ It is the only code that writes there.
   `t.TempDir()`: a `Paths` with no context file disables the feature, and the cli tests
   run with `HOME` in a throwaway directory and fail if anything appears under it.
 
-### 3b. Passwords, only to find a tenant UID
+### 3c. The admin context file
+`<root Home>/admin-contexts.yaml` (mode 600) lists admin contexts. It is in `KUBECONFIG` of
+every shell that loads the hook, so `kubectl --context <cluster>-admin` is cluster admin
+from any of them.
+
+- It holds no certificate, key or token. Each user entry runs
+  `kubectl-palette admin-credential` with the tenant, issuer id, project, cluster and UID.
+- `admin-credential` prints a credential only when the issuer id equals the saved login's,
+  the index holds that cluster UID with the admin permission, and the cached admin file is
+  for that UID. It never downloads one. A lost permission or a gone cluster deletes the
+  cached file.
+- The credential goes to stdout for kubectl only. It never reaches stderr or an error.
+- The check reads the local index. A permission revoked in Palette takes effect at the next
+  sync. The certificate itself stays valid until the cluster rotates it.
+- Any process running as the user could already read the cached admin file. The context
+  makes it easier to reach by name, which is why the name ends in `-admin`.
+- A name in the user's own kubeconfig is never reused, so an admin context cannot take the
+  place of one of theirs when kubectl merges the files.
+- Removing an admin context deletes the cached admin file. `logout` removes them all.
+- Admin mode still never writes the user's own kubeconfig.
+
+### 3d. Passwords, only to find a tenant UID
 - `login` may ask for a Palette email and password only when the tenant publishes no UID,
   no saved session on the same installation could switch to it, and stdin and stderr are
   terminals. The password is read without echo, sent once to `/v1/auth/authenticate` on
@@ -174,6 +195,7 @@ func safeJoin(base, name string) (string, error) {
 - [ ] No secret added to the repo
 - [ ] No token or secret written to a kubeconfig
 - [ ] `~/.kube/config` is written only through `internal/kubectx`, only exec-credential users, and never in admin mode
+- [ ] The admin context file holds no credential, and `admin-credential` checks login, UID and permission first
 - [ ] New files holding credentials are mode 600
 - [ ] No token, client secret or API key reaches a log or error message
 - [ ] No TLS verification bypass added

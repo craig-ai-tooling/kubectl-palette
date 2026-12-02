@@ -15,6 +15,20 @@ func ExportKubeconfig(path string) string { return "export KUBECONFIG=" + Quote(
 // UnsetKubeconfig is the line `use --unset` prints for the hook to eval.
 const UnsetKubeconfig = "unset KUBECONFIG"
 
+// AddKubeconfig adds the admin context file to $KUBECONFIG of a new shell, once, and only
+// when the file exists, so a user with no admin context keeps an unset $KUBECONFIG. With it
+// unset kubectl reads the default file, so that one is named first.
+func AddKubeconfig(contextFile, adminFile string) string {
+	return fmt.Sprintf(`if [ -f %[2]s ]; then
+  case ":${KUBECONFIG-}:" in
+    *:%[2]s:*) ;;
+    ::) export KUBECONFIG=%[1]s:%[2]s ;;
+    *) export KUBECONFIG="$KUBECONFIG":%[2]s ;;
+  esac
+fi
+`, Quote(contextFile), Quote(adminFile))
+}
+
 // hook wraps kubectl so `kubectl palette use` can change this shell's KUBECONFIG, which a
 // child process cannot do. Everything else goes to the real kubectl untouched, or through the
 // user's own kubectl alias (kubecolor, extra flags) when one was set before the hook loaded.

@@ -59,6 +59,7 @@ type fakePalette struct {
 	delay     time.Duration   // held by every kubeconfig download, to overlap them
 	cur, max  int             // kubeconfig downloads in flight now and at most
 	tokenBody string
+	admin     string            // admin kubeconfig body; empty serves one with no context
 	issuers   map[string]string // API token -> issuer its clusters trust; default https://i
 }
 
@@ -116,6 +117,10 @@ func newFakePalette(t *testing.T) *fakePalette {
 			}
 			fmt.Fprint(w, oidcKubeconfigFor(iss))
 		case strings.HasSuffix(r.URL.Path, "/assets/adminKubeconfig"):
+			if f.admin != "" {
+				fmt.Fprint(w, f.admin)
+				return
+			}
 			fmt.Fprint(w, "apiVersion: v1\nusers:\n- name: a\n  user: {client-certificate-data: Q0VSVA==}\n")
 		default:
 			http.NotFound(w, r)
