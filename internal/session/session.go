@@ -223,6 +223,27 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string) (Session, er
 	return ns, nil
 }
 
+// Identity reads the email and groups claims of a JWT without verifying it. These are what
+// a cluster's API server uses as the user name and groups.
+func Identity(jwt string) (email string, groups []string, err error) {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		return "", nil, errors.New("token is not a JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return "", nil, fmt.Errorf("decode token claims: %w", err)
+	}
+	var c struct {
+		Email  string   `json:"email"`
+		Groups []string `json:"groups"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return "", nil, fmt.Errorf("parse token claims: %w", err)
+	}
+	return c.Email, c.Groups, nil
+}
+
 // Expiry reads the exp claim of a JWT without verifying it.
 func Expiry(jwt string) (time.Time, error) {
 	parts := strings.Split(jwt, ".")

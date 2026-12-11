@@ -14,13 +14,14 @@ import (
 const DirectiveNoFileComp = 4
 
 // Commands are the subcommands offered at the first word. Hidden ones are left out.
-var Commands = []string{"login", "tenants", "tenant", "use", "exec", "contexts", "current", "sync", "logout", "token", "shell-init", "completion", "version"}
+var Commands = []string{"login", "tenants", "tenant", "use", "exec", "contexts", "current", "whoami", "sync", "logout", "token", "shell-init", "completion", "version"}
 
 // flags lists the flags completed after a command name.
 var flags = map[string][]string{
 	"use":     {"--admin", "--host", "--no-context", "--no-fuzzy", "--refresh", "--tenant", "--unset"},
 	"exec":    {"--admin", "--no-context", "--refresh", "--tenant"},
 	"sync":    {"--tenant"},
+	"whoami":  {"--tenant"},
 	"logout":  {"--all", "--keep-contexts", "--tenant"},
 	"token":   {"--tenant"},
 	"tenants": {"--available"},
@@ -99,7 +100,7 @@ func CompleteAll(idx *index.Index, entries, contexts []string, words []string) [
 		if len(prior) == 0 && !strings.HasPrefix(cur, "-") {
 			return filter(entries, cur)
 		}
-	case "tenants", "sync", "logout", "token":
+	case "tenants", "sync", "whoami", "logout", "token":
 		if strings.HasPrefix(cur, "-") {
 			return filter(flags[cmd], cur)
 		}

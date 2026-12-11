@@ -290,3 +290,24 @@ func TestRejectedNamesTheSpentRefreshToken(t *testing.T) {
 		t.Fatalf("rejected %q, stored %q", rt, s.RefreshToken)
 	}
 }
+
+func TestIdentity(t *testing.T) {
+	enc := base64.RawURLEncoding
+	tok := func(claims string) string { return "h." + enc.EncodeToString([]byte(claims)) + ".s" }
+	for _, tc := range []struct {
+		name, jwt, email string
+		groups           int
+		bad              bool
+	}{
+		{"email and groups", tok(`{"email":"a@b.c","groups":["x","y"]}`), "a@b.c", 2, false},
+		{"no groups", tok(`{"email":"a@b.c"}`), "a@b.c", 0, false},
+		{"not a jwt", "opaque", "", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			email, groups, err := Identity(tc.jwt)
+			if (err != nil) != tc.bad || email != tc.email || len(groups) != tc.groups {
+				t.Fatalf("Identity = %q %v %v", email, groups, err)
+			}
+		})
+	}
+}

@@ -369,26 +369,51 @@ func finishResolve(ctx context.Context, hc *http.Client, res Resolved, orgBase, 
 type Me struct {
 	OrgName   string
 	TenantUID string
+	Email     string
+	FirstName string
+	LastName  string
+	// Roles is how many roles are assigned to the user directly.
+	Roles int
+	// TenantPermissions counts the permissions held at tenant scope. Zero means the user
+	// has project-level access only.
+	TenantPermissions int
+	// Projects counts the projects the user holds any permission in.
+	Projects int
 }
 
-// Me returns the caller's tenant.
+// Me returns the caller's identity and tenant.
 func (c *Client) Me(ctx context.Context) (Me, error) {
 	b, err := c.do(ctx, http.MethodGet, "/v1/users/me", "", nil)
 	if err != nil {
 		return Me{}, err
 	}
 	var raw struct {
+		Spec struct {
+			EmailID   string            `json:"emailId"`
+			FirstName string            `json:"firstName"`
+			LastName  string            `json:"lastName"`
+			Roles     []json.RawMessage `json:"roles"`
+		} `json:"spec"`
 		Status struct {
 			Tenant struct {
 				OrgName   string `json:"orgName"`
 				TenantUID string `json:"tenantUid"`
 			} `json:"tenant"`
+			TenantPermissions struct {
+				Tenant []json.RawMessage `json:"tenant"`
+			} `json:"tenantPermissions"`
+			ProjectPermissions map[string]json.RawMessage `json:"projectPermissions"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return Me{}, fmt.Errorf("parse /v1/users/me: %w", err)
 	}
-	return Me{OrgName: raw.Status.Tenant.OrgName, TenantUID: raw.Status.Tenant.TenantUID}, nil
+	return Me{
+		OrgName: raw.Status.Tenant.OrgName, TenantUID: raw.Status.Tenant.TenantUID,
+		Email: raw.Spec.EmailID, FirstName: raw.Spec.FirstName, LastName: raw.Spec.LastName,
+		Roles: len(raw.Spec.Roles), TenantPermissions: len(raw.Status.TenantPermissions.Tenant),
+		Projects: len(raw.Status.ProjectPermissions),
+	}, nil
 }
 
 // OrgSummary is one organization the account belongs to.
