@@ -137,3 +137,53 @@ func TestWhoamiFailures(t *testing.T) {
 		})
 	}
 }
+
+// A token Palette rejects is renewed, as in every other command. The rows must then
+// describe the renewed session, the one Palette answered, and name its login.
+func TestWhoamiDescribesTheRenewedSession(t *testing.T) {
+	h := newHarness(t, time.Now().Add(time.Hour))
+	newExp := time.Now().Add(6 * time.Hour)
+	newID := jwtClaims(fmt.Sprintf(`{"exp":%d,"email":"dev@acme.test","groups":["renewed-group"]}`, newExp.Unix()))
+	var me, renew atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			renew.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"access_token":"a","token_type":"Bearer","id_token":%q,"refresh_token":"rt-new"}`, newID)
+		case r.URL.Path != "/v1/users/me":
+			http.NotFound(w, r)
+		case r.Header.Get("Authorization") != "rt-new":
+			me.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			me.Add(1)
+			fmt.Fprint(w, whoamiMe)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := h.namedCfg("acme")
+	cfg.APIURL, cfg.TokenURL = srv.URL, srv.URL+"/token"
+	h.addEntry(t, "acme", cfg, "rt-old", "acme")
+	p := h.a.Paths.Root().ForTenant("acme")
+	exp := time.Now().Add(time.Hour)
+	old := jwtClaims(fmt.Sprintf(`{"exp":%d,"email":"dev@acme.test","groups":["old-group"]}`, exp.Unix()))
+	m := &session.Manager{File: p.SessionFile(), LockPath: p.SessionLock()}
+	if err := m.Save(session.Session{IDToken: old, RefreshToken: "rt-old", IDExpiry: exp}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, e := h.run("whoami", "--tenant", "acme")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, e)
+	}
+	if !strings.Contains(out, "renewed-group") || strings.Contains(out, "old-group") {
+		t.Errorf("rows do not describe the renewed session:\n%s", out)
+	}
+	if !strings.Contains(out, "Dee Veloper") {
+		t.Errorf("output lacks the Palette user:\n%s", out)
+	}
+	if me.Load() != 2 || renew.Load() != 1 {
+		t.Errorf("users/me calls = %d, renewals = %d, want 2 and 1", me.Load(), renew.Load())
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/craig-ai-tooling/kubectl-palette/internal/index"
+	"github.com/craig-ai-tooling/kubectl-palette/internal/palette"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/session"
 )
 
@@ -26,8 +27,9 @@ func age(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-// whoami shows which Palette user the selected tenant entry is logged in as. What is on
-// disk is printed first, so a session Palette no longer accepts still shows whose it was.
+// whoami shows which Palette user the selected tenant entry is logged in as. The rows read
+// from disk are printed even when Palette no longer accepts the session, so it still shows
+// whose it was.
 // It never logs in and never prints a token.
 func (a *App) whoami(ctx context.Context, args []string) error {
 	fs := newFlags("whoami", a.Stderr)
@@ -48,6 +50,18 @@ func (a *App) whoami(ctx context.Context, args []string) error {
 			return fmt.Errorf("not logged in to tenant entry %s: run: %s", a.Paths.Entry(), a.loginHint())
 		}
 		return err
+	}
+
+	// The one Palette call, made before anything is printed. A rejected token is renewed
+	// the way every other command renews it, which replaces the saved session, so the
+	// session is read again afterwards and the rows describe the one Palette answered.
+	var me palette.Me
+	cl, err := a.apiClient()
+	if err == nil {
+		me, err = cl.Me(ctx)
+	}
+	if s, lerr := a.sessionMgr().Load(); lerr == nil && s.RefreshToken != "" {
+		sess = s
 	}
 
 	tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
@@ -78,31 +92,24 @@ func (a *App) whoami(ctx context.Context, args []string) error {
 	default:
 		row("index", "unreadable: "+err.Error())
 	}
-
-	// The one Palette call. Everything above came from disk.
-	cl, err := a.apiClient()
 	if err == nil {
-		me, merr := cl.Me(ctx)
-		err = merr
-		if merr == nil {
-			name := strings.TrimSpace(me.FirstName + " " + me.LastName)
-			if name != "" {
-				name += " "
-			}
-			row("palette user", fmt.Sprintf("%s<%s>", name, me.Email))
-			row("org", fmt.Sprintf("%s (tenant %s)", me.OrgName, me.TenantUID))
-			scope := "none: project access only"
-			if me.TenantPermissions > 0 {
-				scope = fmt.Sprintf("%d permissions", me.TenantPermissions)
-			}
-			row("tenant scope", scope)
-			row("projects", fmt.Sprintf("%d with access, %s assigned directly", me.Projects, plural(me.Roles, "role", "roles")))
+		name := strings.TrimSpace(me.FirstName + " " + me.LastName)
+		if name != "" {
+			name += " "
 		}
+		row("palette user", fmt.Sprintf("%s<%s>", name, me.Email))
+		row("org", fmt.Sprintf("%s (tenant %s)", me.OrgName, me.TenantUID))
+		scope := "none: project access only"
+		if me.TenantPermissions > 0 {
+			scope = fmt.Sprintf("%d permissions", me.TenantPermissions)
+		}
+		row("tenant scope", scope)
+		row("projects", fmt.Sprintf("%d with access, %s assigned directly", me.Projects, plural(me.Roles, "role", "roles")))
 	}
 	if ferr := tw.Flush(); ferr != nil {
 		return ferr
 	}
-	if errors.Is(err, session.ErrSessionGone) {
+	if errors.Is(err, session.ErrSessionGone) || errors.Is(err, palette.ErrRejected) {
 		return fmt.Errorf("the saved session is no longer accepted by Palette, so what is shown comes from the saved login: run: %s", a.loginHint())
 	}
 	if err != nil {

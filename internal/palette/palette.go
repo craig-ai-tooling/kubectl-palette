@@ -14,6 +14,9 @@ import (
 	"strings"
 )
 
+// ErrRejected reports a 401 that renewing the session did not cure.
+var ErrRejected = errors.New("session rejected (401)")
+
 // ErrNotFound is returned for a 404, for example a cluster without OIDC.
 var ErrNotFound = errors.New("not found")
 
@@ -91,7 +94,7 @@ func (c *Client) do(ctx context.Context, method, path string, projectUID string,
 		case resp.StatusCode == http.StatusNotFound:
 			return nil, fmt.Errorf("%s %s: %w", method, path, ErrNotFound)
 		case resp.StatusCode == http.StatusUnauthorized:
-			return nil, fmt.Errorf("%s %s: session rejected (401): run: kubectl palette login", method, path)
+			return nil, fmt.Errorf("%s %s: %w: run: kubectl palette login", method, path, ErrRejected)
 		case resp.StatusCode/100 != 2:
 			// The body is not echoed: it can carry request details.
 			return nil, fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)

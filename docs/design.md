@@ -235,6 +235,10 @@ held, the number of projects with access and the number of roles assigned direct
 disk part is printed even when Palette rejects the session, and the command then fails
 with the login command to run. It never opens a browser and never prints a token.
 
+A token Palette rejects is renewed once, as in every other command, and the call is
+repeated. Renewal replaces the saved session, so `whoami` makes the call first and reads
+the session from disk afterwards: the rows describe the session Palette answered.
+
 Not verified: what `/v1/dashboard/spectroclusters/metadata` returns for a user with
 project-level access only. The index is built from that call with no project scope. Seen
 with a tenant admin only.
