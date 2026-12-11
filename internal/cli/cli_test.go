@@ -61,6 +61,9 @@ type fakePalette struct {
 	tokenBody string
 	admin     string            // admin kubeconfig body; empty serves one with no context
 	issuers   map[string]string // API token -> issuer its clusters trust; default https://i
+	// byProject, when set, makes the caller a user with project access only: the tenant-wide
+	// listing answers 403 and each project answers its JSON items, or 403 for "403".
+	byProject map[string]string
 }
 
 func newFakePalette(t *testing.T) *fakePalette {
@@ -73,6 +76,7 @@ func newFakePalette(t *testing.T) *fakePalette {
 		f.mu.Lock()
 		f.hits[r.URL.Path]++
 		clusters := f.clusters
+		byProject := f.byProject
 		f.mu.Unlock()
 		switch {
 		case r.URL.Path == "/token":
@@ -86,6 +90,18 @@ func newFakePalette(t *testing.T) *fakePalette {
 			return
 		case !strings.HasPrefix(r.Header.Get("Authorization"), "rt-0") && r.Header.Get("Authorization") != "rt-new":
 			w.WriteHeader(401)
+		case r.URL.Path == "/v1/users/me" && byProject != nil:
+			var perms []string
+			for uid := range byProject {
+				perms = append(perms, fmt.Sprintf("%q:[]", uid))
+			}
+			fmt.Fprintf(w, `{"status":{"projectPermissions":{%s}}}`, strings.Join(perms, ","))
+		case r.URL.Path == "/v1/dashboard/spectroclusters/metadata" && byProject != nil:
+			if items, ok := byProject[r.Header.Get("ProjectUid")]; ok && items != "403" {
+				fmt.Fprintf(w, `{"items":%s}`, items)
+				return
+			}
+			w.WriteHeader(403)
 		case r.URL.Path == "/v1/dashboard/spectroclusters/metadata":
 			fmt.Fprintf(w, `{"items":%s}`, clusters)
 		case r.URL.Path == "/v1/dashboard/projects":

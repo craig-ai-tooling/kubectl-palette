@@ -249,6 +249,10 @@ the same call and a `ProjectUid` header, 8 at a time. A project that answers 403
 out. Any other failure fails the build, so the index is never silently short. A cluster
 returned twice appears once.
 
+The index records the projects left out (`skipped_projects`). While there are any, a
+cluster missing from the index is not known to be gone, so `contexts prune` removes
+nothing of that entry for being absent and says how many projects could not be listed.
+
 Not verified: that the project-scoped call succeeds for such a user, and that
 `POST /v1/dashboard/projects` gives them project names. Both are seen with a tenant admin
 only. When the projects call fails, clusters show the project UID as the project name.

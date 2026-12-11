@@ -315,6 +315,16 @@ func TestBuildListsByProjectWhenTenantListingIsForbidden(t *testing.T) {
 			if strings.Join(got, " ") != strings.Join(tc.want, " ") {
 				t.Errorf("refs = %v, want %v", got, tc.want)
 			}
+			var skipped []string
+			for uid, body := range tc.projects {
+				if body == "403" {
+					skipped = append(skipped, uid)
+				}
+			}
+			sort.Strings(skipped)
+			if !reflect.DeepEqual(idx.SkippedProjects, skipped) || idx.Complete() != (len(skipped) == 0) {
+				t.Errorf("skipped = %v, complete = %v, want %v", idx.SkippedProjects, idx.Complete(), skipped)
+			}
 			if n := tenantWide.Load(); n != 1 {
 				t.Errorf("tenant-wide listings = %d, want 1", n)
 			}
