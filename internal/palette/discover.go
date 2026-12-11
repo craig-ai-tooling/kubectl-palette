@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -379,6 +380,8 @@ type Me struct {
 	TenantPermissions int
 	// Projects counts the projects the user holds any permission in.
 	Projects int
+	// ProjectUIDs are those projects, sorted.
+	ProjectUIDs []string
 }
 
 // Me returns the caller's identity and tenant.
@@ -408,11 +411,16 @@ func (c *Client) Me(ctx context.Context) (Me, error) {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return Me{}, fmt.Errorf("parse /v1/users/me: %w", err)
 	}
+	uids := make([]string, 0, len(raw.Status.ProjectPermissions))
+	for uid := range raw.Status.ProjectPermissions {
+		uids = append(uids, uid)
+	}
+	sort.Strings(uids)
 	return Me{
 		OrgName: raw.Status.Tenant.OrgName, TenantUID: raw.Status.Tenant.TenantUID,
 		Email: raw.Spec.EmailID, FirstName: raw.Spec.FirstName, LastName: raw.Spec.LastName,
 		Roles: len(raw.Spec.Roles), TenantPermissions: len(raw.Status.TenantPermissions.Tenant),
-		Projects: len(raw.Status.ProjectPermissions),
+		Projects: len(uids), ProjectUIDs: uids,
 	}, nil
 }
 

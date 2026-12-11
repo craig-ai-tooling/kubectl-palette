@@ -727,3 +727,41 @@ func TestServerLoginReusesTheEntryOfTheSameIssuer(t *testing.T) {
 		t.Fatalf("active %q, entries %v", h.a.Paths.Root().Active(), got)
 	}
 }
+
+// A project that refuses to list its clusters proves nothing about them, so prune keeps
+// that entry's contexts. Once every project lists, a missing cluster is removed again.
+func TestPruneKeepsContextsWhenAProjectIsNotListed(t *testing.T) {
+	h, admin := adminHarness(t)
+	h.mustRun(t, "use", "alpha", "--print-env")
+	h.mustRun(t, "contexts", "add", "Other/plain")
+	h.mustRun(t, "use", "alpha", "--admin", "--print-env")
+	plain := `[{"name":"plain","uid":"un","annotations":{"projectUid":"p2","permissions":"cluster.get"}}]`
+
+	h.f.mu.Lock()
+	h.f.byProject = map[string]string{"p1": "403", "p2": plain}
+	h.f.mu.Unlock()
+	e := h.mustRun(t, "contexts", "prune")
+	if !strings.Contains(e, "1 project could not be listed") || !strings.Contains(e, "removed 0 contexts") {
+		t.Fatalf("prune with a skipped project: %s", e)
+	}
+	if got := h.contextNames(t); !reflect.DeepEqual(got, []string{"alpha", "plain"}) {
+		t.Fatalf("contexts %v", got)
+	}
+	if got := adminNames(t, admin); got != "alpha-admin" {
+		t.Fatalf("admin contexts %q", got)
+	}
+
+	h.f.mu.Lock()
+	h.f.byProject = map[string]string{"p1": "[]", "p2": plain}
+	h.f.mu.Unlock()
+	e = h.mustRun(t, "contexts", "prune")
+	if !strings.Contains(e, "removed 1 context") {
+		t.Fatalf("prune with every project listed: %s", e)
+	}
+	if got := h.contextNames(t); !reflect.DeepEqual(got, []string{"plain"}) {
+		t.Fatalf("contexts %v", got)
+	}
+	if got := adminNames(t, admin); got != "" {
+		t.Fatalf("admin contexts %q", got)
+	}
+}

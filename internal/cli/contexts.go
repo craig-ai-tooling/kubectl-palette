@@ -665,7 +665,13 @@ func (a *App) contextsPrune(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
-			entry, indexed = a.Paths.Entry(), true
+			// A project that refused to list its clusters says nothing about whether they
+			// are gone, so nothing of this entry is removed for being absent.
+			entry, indexed = a.Paths.Entry(), idx.Complete()
+			if !indexed {
+				fmt.Fprintf(a.Stderr, "%s could not be listed, so contexts of tenant entry %s were not checked against Palette\n",
+					plural(len(idx.SkippedProjects), "project", "projects"), entry)
+			}
 			for _, c := range idx.Clusters {
 				live[c.UID], canAdmin[c.UID] = true, c.CanAdmin()
 			}

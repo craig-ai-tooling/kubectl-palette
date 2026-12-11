@@ -61,7 +61,14 @@ func (c Cluster) Ref() string { return c.Project + "/" + c.Name }
 type Index struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Clusters  []Cluster `json:"clusters"`
+	// SkippedProjects are projects that refused to list their clusters. When there are any,
+	// a cluster missing from the index is not known to be gone.
+	SkippedProjects []string `json:"skipped_projects,omitempty"`
 }
+
+// Complete reports whether every project the user can reach was listed, so that a cluster
+// missing from the index no longer exists for this user.
+func (i *Index) Complete() bool { return len(i.SkippedProjects) == 0 }
 
 // Source is the part of the Palette client the index needs.
 type Source interface {
@@ -69,11 +76,101 @@ type Source interface {
 	Projects(ctx context.Context) ([]palette.Project, error)
 }
 
+// ProjectSource is what a Source also offers when it can list clusters one project at a
+// time. Build uses it for a user Palette refuses the tenant-wide listing.
+type ProjectSource interface {
+	Me(ctx context.Context) (palette.Me, error)
+	ProjectMetadata(ctx context.Context, projectUID string) ([]palette.ClusterMeta, error)
+}
+
+// projectFetches is how many per-project listings run at once.
+const projectFetches = 8
+
+// byProject lists the clusters of every project the user holds a permission in. A project
+// that answers 403 is left out: a permission there need not include listing clusters. Any
+// other failure is an error, so the index is never silently short.
+func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterMeta, skipped []string, err error) {
+	me, err := src.Me(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(me.ProjectUIDs) == 0 {
+		return nil, nil, errors.New("this user holds no project permissions")
+	}
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		out  []palette.ClusterMeta
+		ferr error
+		ok   int
+		sem  = make(chan struct{}, projectFetches)
+	)
+	for _, uid := range me.ProjectUIDs {
+		wg.Add(1)
+		go func(uid string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			metas, err := src.ProjectMetadata(ctx, uid)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.Is(err, palette.ErrForbidden):
+				skipped = append(skipped, uid)
+			case err != nil:
+				if ferr == nil {
+					ferr = err
+				}
+			default:
+				ok++
+				for _, m := range metas {
+					if m.Annotations["projectUid"] == "" {
+						// Asked for by project, so the project is known either way.
+						ann := map[string]string{}
+						for k, v := range m.Annotations {
+							ann[k] = v
+						}
+						ann["projectUid"] = uid
+						m.Annotations = ann
+					}
+					out = append(out, m)
+				}
+			}
+		}(uid)
+	}
+	wg.Wait()
+	if ferr != nil {
+		return nil, nil, ferr
+	}
+	if ok == 0 {
+		return nil, nil, fmt.Errorf("none of this user's %d projects allows listing clusters: %w", len(me.ProjectUIDs), palette.ErrForbidden)
+	}
+	// Projects answer in any order, and a cluster must appear once.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].UID < out[j].UID
+	})
+	seen := map[string]bool{}
+	uniq := out[:0]
+	for _, m := range out {
+		if !seen[m.UID] {
+			seen[m.UID] = true
+			uniq = append(uniq, m)
+		}
+	}
+	sort.Strings(skipped)
+	return uniq, skipped, nil
+}
+
 // ErrNoIndex means no index file exists yet.
 var ErrNoIndex = errors.New("no cluster index yet")
 
 // Build fetches clusters and projects concurrently and assembles the index. A failed
-// projects call is not fatal: clusters then show their project uid as the name.
+// projects call is not fatal: clusters then show their project uid as the name. When
+// Palette refuses the tenant-wide cluster listing with a 403, the clusters are listed one
+// project at a time instead.
 func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 	var (
 		wg       sync.WaitGroup
@@ -81,11 +178,18 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 		projects []palette.Project
 		merr     error
 		perr     error
+		skipped  []string
 	)
 	wg.Add(2)
 	go func() { defer wg.Done(); metas, merr = src.Metadata(ctx) }()
 	go func() { defer wg.Done(); projects, perr = src.Projects(ctx) }()
 	wg.Wait()
+	if ps, ok := src.(ProjectSource); ok && errors.Is(merr, palette.ErrForbidden) {
+		// A user with project-level access only: ask project by project.
+		if metas, skipped, merr = byProject(ctx, ps); merr != nil {
+			return nil, fmt.Errorf("fetch cluster index by project: %w", merr)
+		}
+	}
 	if merr != nil {
 		return nil, fmt.Errorf("fetch cluster index: %w", merr)
 	}
@@ -95,7 +199,7 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 			names[p.UID] = p.Name
 		}
 	}
-	idx := &Index{UpdatedAt: now.UTC()}
+	idx := &Index{UpdatedAt: now.UTC(), SkippedProjects: skipped}
 	for _, m := range metas {
 		if deleted(m) {
 			continue
