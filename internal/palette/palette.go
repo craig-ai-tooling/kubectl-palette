@@ -17,6 +17,9 @@ import (
 // ErrRejected reports a 401 that renewing the session did not cure.
 var ErrRejected = errors.New("session rejected (401)")
 
+// ErrForbidden reports a 403: the session is valid and lacks the permission.
+var ErrForbidden = errors.New("HTTP 403")
+
 // ErrNotFound is returned for a 404, for example a cluster without OIDC.
 var ErrNotFound = errors.New("not found")
 
@@ -95,6 +98,8 @@ func (c *Client) do(ctx context.Context, method, path string, projectUID string,
 			return nil, fmt.Errorf("%s %s: %w", method, path, ErrNotFound)
 		case resp.StatusCode == http.StatusUnauthorized:
 			return nil, fmt.Errorf("%s %s: %w: run: kubectl palette login", method, path, ErrRejected)
+		case resp.StatusCode == http.StatusForbidden:
+			return nil, fmt.Errorf("%s %s: %w", method, path, ErrForbidden)
 		case resp.StatusCode/100 != 2:
 			// The body is not echoed: it can carry request details.
 			return nil, fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
@@ -103,9 +108,20 @@ func (c *Client) do(ctx context.Context, method, path string, projectUID string,
 	}
 }
 
-// Metadata lists every cluster the caller can see, in one unpaginated call.
+// Metadata lists every cluster the caller can see, in one unpaginated call. With no
+// project scope Palette treats it as a tenant-wide request and answers 403 to a user who
+// holds project-level access only.
 func (c *Client) Metadata(ctx context.Context) ([]ClusterMeta, error) {
-	b, err := c.do(ctx, http.MethodGet, "/v1/dashboard/spectroclusters/metadata", "", nil)
+	return c.metadata(ctx, "")
+}
+
+// ProjectMetadata lists the clusters of one project.
+func (c *Client) ProjectMetadata(ctx context.Context, projectUID string) ([]ClusterMeta, error) {
+	return c.metadata(ctx, projectUID)
+}
+
+func (c *Client) metadata(ctx context.Context, projectUID string) ([]ClusterMeta, error) {
+	b, err := c.do(ctx, http.MethodGet, "/v1/dashboard/spectroclusters/metadata", projectUID, nil)
 	if err != nil {
 		return nil, err
 	}

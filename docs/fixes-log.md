@@ -27,3 +27,4 @@ is a signal that something needs a real design change rather than a fifth patch.
 - 2026-11-30 — login --server https://api.spectrocloud.com --tenant <org> looked up <org>.api.spectrocloud.com; accept the root domain the server reports when it is a sibling (console.spectrocloud.com).
 - 2026-12-01 — PR #20 review: the hidden-UID retry verified on the API host, not the org host; the saved-session lookup dropped that entry's CA; the password login followed redirects. ResolveHidden finishes on the org host, the lookup uses the entry's client, Authenticate refuses redirects.
 - 2026-12-01 — krew upgrade skipped --manifest-url installs; releases now publish to craig-ai-tooling/krew-index and the README installs from it.
+- 2026-12-11 — login and sync failed with HTTP 403 on the cluster listing for a user with project-level access only; the index is now built project by project with a ProjectUid header when the tenant-wide listing is refused.

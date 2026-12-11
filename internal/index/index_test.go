@@ -3,9 +3,15 @@ package index
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,3 +244,95 @@ func TestLoadOldFormatIndex(t *testing.T) {
 		t.Fatalf("%+v %v", h, err)
 	}
 }
+
+// A user with project-level access only: Palette answers 403 to the tenant-wide listing.
+// The index is then built project by project, through the real client, with the project
+// scope header on each call.
+func TestBuildListsByProjectWhenTenantListingIsForbidden(t *testing.T) {
+	item := func(name, uid, proj string) string {
+		return fmt.Sprintf(`{"name":%q,"uid":%q,"annotations":{"projectUid":%q,"permissions":"cluster.get"}}`, name, uid, proj)
+	}
+	for _, tc := range []struct {
+		name     string
+		projects map[string]string // project uid -> JSON items; "403" and "500" are statuses
+		want     []string          // refs, sorted
+		wantErr  string
+	}{
+		{"two projects", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": item("other", "u2", "p2")}, []string{"Dev/other", "Mine/menu-dev"}, ""},
+		{"a forbidden project is left out", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": "403"}, []string{"Mine/menu-dev"}, ""},
+		{"a cluster listed twice appears once", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": item("menu-dev", "u1", "p1")}, []string{"Mine/menu-dev"}, ""},
+		{"a missing project annotation is filled in", map[string]string{"p1": `{"name":"bare","uid":"u9"}`}, []string{"Mine/bare"}, ""},
+		{"every project forbidden", map[string]string{"p1": "403", "p2": "403"}, nil, "none of this user's 2 projects allows listing clusters"},
+		{"a failing project fails the build", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": "500"}, nil, "HTTP 500"},
+		{"no projects", map[string]string{}, nil, "holds no project permissions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tenantWide atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/users/me":
+					perms := []string{}
+					for uid := range tc.projects {
+						perms = append(perms, fmt.Sprintf("%q:[\"cluster.get\"]", uid))
+					}
+					fmt.Fprintf(w, `{"status":{"projectPermissions":{%s}}}`, strings.Join(perms, ","))
+				case "/v1/dashboard/projects":
+					fmt.Fprint(w, `{"items":[{"metadata":{"name":"Mine","uid":"p1"}},{"metadata":{"name":"Dev","uid":"p2"}}]}`)
+				case "/v1/dashboard/spectroclusters/metadata":
+					body, ok := tc.projects[r.Header.Get("ProjectUid")]
+					switch {
+					case !ok:
+						tenantWide.Add(1)
+						w.WriteHeader(http.StatusForbidden)
+					case body == "403":
+						w.WriteHeader(http.StatusForbidden)
+					case body == "500":
+						w.WriteHeader(http.StatusInternalServerError)
+					default:
+						fmt.Fprintf(w, `{"items":[%s]}`, body)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			cl := &palette.Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "t", nil }}
+			idx, err := Build(context.Background(), cl, time.Now())
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to hold %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, c := range idx.Clusters {
+				got = append(got, c.Ref())
+			}
+			sort.Strings(got)
+			if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+				t.Errorf("refs = %v, want %v", got, tc.want)
+			}
+			if n := tenantWide.Load(); n != 1 {
+				t.Errorf("tenant-wide listings = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A 403 with no way to list by project stays the error it was.
+func TestBuildForbiddenWithoutProjectSource(t *testing.T) {
+	_, err := Build(context.Background(), forbiddenSrc{}, time.Now())
+	if !errors.Is(err, palette.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+}
+
+type forbiddenSrc struct{}
+
+func (forbiddenSrc) Metadata(context.Context) ([]palette.ClusterMeta, error) {
+	return nil, palette.ErrForbidden
+}
+func (forbiddenSrc) Projects(context.Context) ([]palette.Project, error) { return nil, nil }

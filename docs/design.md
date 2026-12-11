@@ -239,9 +239,19 @@ A token Palette rejects is renewed once, as in every other command, and the call
 repeated. Renewal replaces the saved session, so `whoami` makes the call first and reads
 the session from disk afterwards: the rows describe the session Palette answered.
 
-Not verified: what `/v1/dashboard/spectroclusters/metadata` returns for a user with
-project-level access only. The index is built from that call with no project scope. Seen
-with a tenant admin only.
+### The index for a user with project access only (12/11/26)
+
+`GET /v1/dashboard/spectroclusters/metadata` with no project scope is a tenant-wide
+request. Palette answers 403 to a user who holds project-level access only (seen on SaaS,
+12/11/26, at the end of a login). The index build then reads the user's projects from
+`status.projectPermissions` in `GET /v1/users/me` and lists each project's clusters with
+the same call and a `ProjectUid` header, 8 at a time. A project that answers 403 is left
+out. Any other failure fails the build, so the index is never silently short. A cluster
+returned twice appears once.
+
+Not verified: that the project-scoped call succeeds for such a user, and that
+`POST /v1/dashboard/projects` gives them project names. Both are seen with a tenant admin
+only. When the projects call fails, clusters show the project UID as the project name.
 
 ### Resolving a server and tenant
 
@@ -327,7 +337,7 @@ entry trusts the file in addition to the system roots. There is no insecure flag
 
 | Step | Palette API calls | Target |
 |---|---|---|
-| `login` | 1 (metadata index) after the browser, plus up to 25 kubeconfig fetches for contexts | under 3 s for the index; the contexts take longer, 8 at a time |
+| `login` | 1 (metadata index, or 2 plus one per project for a user with project access only) after the browser, plus up to 25 kubeconfig fetches for contexts | under 3 s for the index; the contexts take longer, 8 at a time |
 | `use <cluster>`, first time | 1 (kubeconfig fetch), then cached | under 5 s |
 | `use <cluster>`, cached | 0, one registry read, no file written | under 100 ms |
 | `whoami` | 1 (`/v1/users/me`) | under 2 s |
