@@ -23,6 +23,7 @@ kubectl palette exec payments-prod -- get pods # one-shot, no shell state (scrip
 kubectl palette use --unset                    # this terminal goes back to the user's own kubeconfig
 kubectl palette contexts [add | remove | prune] # clusters as contexts in ~/.kube/config
 kubectl palette current | sync | logout
+kubectl palette whoami [--tenant <entry>]      # which Palette user that entry is logged in as
 ```
 
 - `use` sets `KUBECONFIG` for the current terminal to a single-cluster file under
@@ -220,6 +221,28 @@ tenant, whatever is active when kubectl runs, and a tenant name reused for anoth
 cannot serve its token to the old clusters. A name typed with capitals is matched to the
 lowercase entry; a new entry named from an org gets the lowercased org name.
 
+### Who a tenant entry is logged in as (12/11/26)
+
+`whoami [--tenant <entry>]` answers which account an entry's saved session belongs to. The
+browser step finishes with whatever console session the browser already holds, so the
+account is not always the one the user meant, and nothing else in the plugin names it.
+
+It prints, from disk: the entry, the server, the `email` and `groups` claims of the saved
+ID token (what a cluster's API server sees), the session's expiry, and the size and build
+time of that entry's index, which is what completion and the picker read. Then, from one
+`GET /v1/users/me`: name, email, org, tenant UID, whether tenant-scope permissions are
+held, the number of projects with access and the number of roles assigned directly. The
+disk part is printed even when Palette rejects the session, and the command then fails
+with the login command to run. It never opens a browser and never prints a token.
+
+A token Palette rejects is renewed once, as in every other command, and the call is
+repeated. Renewal replaces the saved session, so `whoami` makes the call first and reads
+the session from disk afterwards: the rows describe the session Palette answered.
+
+Not verified: what `/v1/dashboard/spectroclusters/metadata` returns for a user with
+project-level access only. The index is built from that call with no project scope. Seen
+with a tenant admin only.
+
 ### Resolving a server and tenant
 
 `login --server <url> [--tenant <org | tenant UID>]` needs no OIDC file and no client
@@ -307,6 +330,7 @@ entry trusts the file in addition to the system roots. There is no insecure flag
 | `login` | 1 (metadata index) after the browser, plus up to 25 kubeconfig fetches for contexts | under 3 s for the index; the contexts take longer, 8 at a time |
 | `use <cluster>`, first time | 1 (kubeconfig fetch), then cached | under 5 s |
 | `use <cluster>`, cached | 0, one registry read, no file written | under 100 ms |
+| `whoami` | 1 (`/v1/users/me`) | under 2 s |
 | completion, picker | 0, local index only | under 50 ms completion, under 100 ms to first paint |
 | `kubectl` after `use` | 0, cached OIDC token | no added latency |
 

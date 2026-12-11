@@ -160,6 +160,7 @@ kubectl get pods
 kubectl palette use payments-prod --admin    # only if you hold the admin download permission
 kubectl palette exec payments-prod -- get pods
 kubectl palette current
+kubectl palette whoami                       # which Palette user this tenant is logged in as
 kubectl palette sync                         # rebuild the cluster index now
 kubectl palette use payments-prod --refresh  # fetch the kubeconfig again (also: exec --refresh), e.g. after the endpoint or CA changed
 kubectl palette logout                       # removes the selected tenant's session, index, admin files, contexts

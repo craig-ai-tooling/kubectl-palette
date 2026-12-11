@@ -86,6 +86,7 @@ commands:
   contexts     clusters as contexts in your kubeconfig, for kubectl --context and use-context in any terminal:
                contexts [list] | add <name>... | --all [--host <cluster>] | remove <context>... | --all [--all-tenants] | prune
   current      show the cluster and mode for this terminal
+  whoami       show which Palette user a tenant is logged in as: whoami [--tenant <name>]
   sync         rebuild the local cluster index: sync [--tenant <name>]
   logout       log out of one tenant or all: logout [--tenant <name>] [--all] [--keep-contexts]
   admin-credential  exec-credential plugin used by admin contexts
@@ -148,6 +149,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		err = a.contextsCmd(ctx, rest)
 	case "current":
 		err = a.current()
+	case "whoami":
+		err = a.whoami(ctx, rest)
 	case "logout":
 		err = a.logout(rest)
 	case "shell-init":
