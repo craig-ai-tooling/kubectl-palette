@@ -98,7 +98,7 @@ if (-not $global:__kubectlPalettePrompt) { $global:__kubectlPalettePrompt = $fun
 function global:prompt {
     $kpFile = $env:%[3]s
     if ($kpFile -and (Test-Path -LiteralPath $kpFile)) {
-        $kpLine = Get-Content -LiteralPath $kpFile -TotalCount 1
+        $kpLine = Get-Content -LiteralPath $kpFile -TotalCount 1 -Encoding UTF8
         Remove-Item -LiteralPath $kpFile -ErrorAction SilentlyContinue
         if ($kpLine -eq '%[5]s') {
             Remove-Item Env:KUBECONFIG -ErrorAction SilentlyContinue

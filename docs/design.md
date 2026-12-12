@@ -376,11 +376,16 @@ Rules that follow from the table:
   `kubectl pal<TAB>`, and answers `kubectl __complete palette use ""` with "unable to find
   a command" (seen with a user's kubectl). `completion powershell` prints a script that
   loads kubectl's completion, then registers a completer for `kubectl` that sends the
-  words after `palette` to `kubectl-palette __complete` and offers `palette.exe` as
+  words after `palette` to `kubectl-palette __complete_env` and offers `palette.exe` as
   `palette`. It needs no completer file, so an upgrade cannot leave a stale copy.
-  Windows PowerShell drops an empty argument to a native command, so the empty word is
-  passed as `""`. Checked by hand in Windows PowerShell 5.1 with the completer file;
-  the `__complete` form is not run on Windows. No test runs PowerShell.
+  The words travel in `KUBECTL_PALETTE_COMP_WORDS` (a unit separator, then the words
+  joined by it), not as arguments: Windows PowerShell and the legacy argument mode of
+  PowerShell 7 drop an empty argument, and the word being completed is often empty. Only
+  the words up to the cursor are sent. A candidate with a character outside
+  `[A-Za-z0-9_./:=@%+,-]` is inserted single-quoted, because cluster names come from the
+  server and unquoted text on a command line runs. A first version, with arguments and the
+  completer file, was checked by a user in Windows PowerShell 5.1. This form is run in
+  PowerShell 7.7 on Linux only. No automated test runs PowerShell.
 - PowerShell hook (12/11/26). Without a hook, `use` on Windows starts `%COMSPEC%`, so a
   PowerShell user lands in `cmd.exe` (reported by a user). A PowerShell function named
   `kubectl` is not an option: PowerShell removes `--` from a function's arguments and

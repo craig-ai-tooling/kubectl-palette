@@ -159,6 +159,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		err = a.completion(rest)
 	case "__complete":
 		a.complete(rest)
+	case "__complete_env":
+		// The PowerShell completer: the words come in a variable, not as arguments.
+		if words, ok := compWords(a.Getenv(EnvCompWords)); ok {
+			a.complete(words)
+		}
 	case "help", "-h", "--help":
 		fmt.Fprint(a.Stdout, usage)
 	default:

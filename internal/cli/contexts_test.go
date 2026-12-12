@@ -838,7 +838,8 @@ func TestShellInitPowershell(t *testing.T) {
 		"function global:prompt {",
 		"if (-not $global:__kubectlPalettePrompt)",
 		"kubectl completion powershell | Out-String | Invoke-Expression",
-		"& kubectl-palette __complete @rest",
+		"& kubectl-palette __complete_env",
+		"-TotalCount 1 -Encoding UTF8",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("hook lacks %q", want)

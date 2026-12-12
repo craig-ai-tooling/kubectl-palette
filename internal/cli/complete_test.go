@@ -201,9 +201,10 @@ func TestCompletionPowershellPrintsTheScript(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Register-ArgumentCompleter -CommandName kubectl",
-		"& kubectl-palette __complete @rest",
+		"& kubectl-palette __complete_env",
+		"$env:KUBECTL_PALETTE_COMP_WORDS = $sep + ($words -join $sep)",
 		"'palette.exe'",
-		"$rest += '\"\"'",
+		"-notmatch '^[A-Za-z0-9_./:=@%+,-]+$'",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("script lacks %q", want)
@@ -221,5 +222,32 @@ func TestCompletionUsage(t *testing.T) {
 		if code == 0 || !strings.Contains(e, "completion powershell") {
 			t.Errorf("%v: exit %d, stderr %q", args, code, e)
 		}
+	}
+}
+
+// The PowerShell completer passes the words in a variable. An empty word to complete must
+// survive, which an argument does not in Windows PowerShell.
+func TestCompleteEnvReadsTheWordsFromTheVariable(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		want      string // "" means no output at all
+	}{
+		{"an empty word lists the subcommands", "\x1f", "login\n"},
+		{"a prefix", "\x1fwho", "whoami\n:4\n"},
+		{"a second word that is empty", "\x1fcompletion\x1f", "install\npowershell\n:4\n"},
+		{"unset", "", ""},
+		{"not in the form", "use", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, time.Now().Add(time.Hour))
+			h.env[EnvCompWords] = tc.env
+			code, out, e := h.run("__complete_env")
+			if code != 0 || e != "" {
+				t.Fatalf("exit %d, stderr %q", code, e)
+			}
+			if (tc.want == "") != (out == "") || !strings.HasPrefix(out, tc.want) {
+				t.Errorf("out = %q, want it to start with %q", out, tc.want)
+			}
+		})
 	}
 }

@@ -87,29 +87,67 @@ func (a *App) completerInstalled() bool {
 	return err == nil
 }
 
+// EnvCompWords carries the words to complete from the PowerShell completer to
+// `__complete_env`: a unit separator (0x1f), then the words joined by it. Arguments are not
+// used because PowerShell drops an empty argument to a native command in Windows
+// PowerShell and in the legacy argument mode of PowerShell 7, and the word being completed
+// is often empty. The leading separator keeps the value from being empty, which PowerShell
+// treats as unsetting the variable.
+const EnvCompWords = "KUBECTL_PALETTE_COMP_WORDS"
+
+// compWords reads EnvCompWords. ok is false when the variable is not in that form.
+func compWords(v string) (words []string, ok bool) {
+	rest, ok := strings.CutPrefix(v, "\x1f")
+	if !ok {
+		return nil, false
+	}
+	return strings.Split(rest, "\x1f"), true
+}
+
 // powershellCompletion is the script `completion powershell` prints. On Windows kubectl
 // names a plugin's completion command after its file, kubectl-palette.exe, so it registers
 // "palette.exe" and `kubectl palette <TAB>` never reaches the completer. The script loads
 // kubectl's own completion, then wraps it: words after `kubectl palette` go straight to
-// this binary's __complete, and kubectl's "palette.exe" suggestion is offered as "palette".
-// Windows PowerShell drops an empty argument to a native command, so the empty word being
-// completed is passed as two quote characters there.
+// this binary, and kubectl's "palette.exe" suggestion is offered as "palette".
+//
+// Only the words up to the cursor are sent, and the one under the cursor is cut there, so
+// completing in the middle of a line completes that word. A candidate that is not made of
+// plain characters is single-quoted: cluster names come from the Palette server, and an
+// unquoted "x; calc" would run when the line is entered.
 const powershellCompletion = `kubectl completion powershell | Out-String | Invoke-Expression
 $global:__kubectlPaletteOrig = ${__kubectlCompleterBlock}
 Register-ArgumentCompleter -CommandName kubectl -ScriptBlock {
     param($WordToComplete, $CommandAst, $CursorPosition)
-    $words = @($CommandAst.CommandElements | ForEach-Object { $_.ToString() })
-    if ($words.Count -ge 2 -and $words[1] -eq 'palette') {
-        $rest = @($words | Select-Object -Skip 2)
-        if ($WordToComplete -eq '') {
-            if ($PSVersionTable.PSVersion.Major -lt 7) { $rest += '""' } else { $rest += '' }
-        }
-        & kubectl-palette __complete @rest 2>$null |
-            Where-Object { $_ -and $_ -notmatch '^:\d+$' } |
-            ForEach-Object {
-                $name = ($_ -split [char]9)[0]
-                [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $name)
+    $els = @($CommandAst.CommandElements)
+    if ($els.Count -ge 2 -and $els[1].Extent.Text -eq 'palette' -and $CursorPosition -gt $els[1].Extent.EndOffset) {
+        $words = @()
+        $inWord = $false
+        foreach ($el in ($els | Select-Object -Skip 2)) {
+            $start = $el.Extent.StartOffset
+            if ($start -ge $CursorPosition) { break }
+            $text = $el.Extent.Text
+            if ($el.Extent.EndOffset -ge $CursorPosition) {
+                $text = $text.Substring(0, $CursorPosition - $start)
+                $inWord = $true
             }
+            $words += $text.Trim([char]39, [char]34)
+        }
+        if (-not $inWord) { $words += '' }
+        $sep = [string][char]31
+        $env:KUBECTL_PALETTE_COMP_WORDS = $sep + ($words -join $sep)
+        try {
+            $lines = @(& kubectl-palette __complete_env 2>$null)
+        } finally {
+            Remove-Item Env:KUBECTL_PALETTE_COMP_WORDS -ErrorAction SilentlyContinue
+        }
+        $lines | Where-Object { $_ -and $_ -notmatch '^:\d+$' } | ForEach-Object {
+            $name = ($_ -split [char]9)[0]
+            $insert = $name
+            if ($name -notmatch '^[A-Za-z0-9_./:=@%+,-]+$') {
+                $insert = [char]39 + $name.Replace([string][char]39, [string][char]39 + [char]39) + [char]39
+            }
+            [System.Management.Automation.CompletionResult]::new($insert, $name, 'ParameterValue', $name)
+        }
     } elseif ($global:__kubectlPaletteOrig) {
         & $global:__kubectlPaletteOrig $WordToComplete $CommandAst $CursorPosition | ForEach-Object {
             if ($_.CompletionText.Trim() -eq 'palette.exe') {
