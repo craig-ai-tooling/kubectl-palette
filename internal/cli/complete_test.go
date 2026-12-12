@@ -185,3 +185,41 @@ func TestNoOIDCLearnedThenCleared(t *testing.T) {
 		t.Fatalf("flag should clear once OIDC works: %s", items[1].Label)
 	}
 }
+
+// completion powershell prints a script and nothing else. It must load kubectl's own
+// completion first, call this binary's __complete for words after `kubectl palette`, and
+// rename kubectl's "palette.exe" suggestion.
+func TestCompletionPowershellPrintsTheScript(t *testing.T) {
+	h := newHarness(t, time.Now().Add(time.Hour))
+	code, out, e := h.run("completion", "powershell")
+	if code != 0 || e != "" {
+		t.Fatalf("exit %d, stderr %q", code, e)
+	}
+	lines := strings.Split(out, "\n")
+	if lines[0] != "kubectl completion powershell | Out-String | Invoke-Expression" {
+		t.Errorf("first line = %q, want kubectl's own completion loaded first", lines[0])
+	}
+	for _, want := range []string{
+		"Register-ArgumentCompleter -CommandName kubectl",
+		"& kubectl-palette __complete @rest",
+		"'palette.exe'",
+		"$rest += '\"\"'",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("script lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "`") {
+		t.Error("script holds a backtick")
+	}
+}
+
+func TestCompletionUsage(t *testing.T) {
+	h := newHarness(t, time.Now().Add(time.Hour))
+	for _, args := range [][]string{{"completion"}, {"completion", "fish"}, {"completion", "powershell", "extra"}} {
+		code, _, e := h.run(args...)
+		if code == 0 || !strings.Contains(e, "completion powershell") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, e)
+		}
+	}
+}

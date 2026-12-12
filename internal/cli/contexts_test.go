@@ -19,6 +19,7 @@ import (
 	"github.com/craig-ai-tooling/kubectl-palette/internal/oidc"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/picker"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/session"
+	"github.com/craig-ai-tooling/kubectl-palette/internal/shell"
 )
 
 // ctxHarness is a harness whose context file is checked to sit in the test directory.
@@ -763,5 +764,94 @@ func TestPruneKeepsContextsWhenAProjectIsNotListed(t *testing.T) {
 	}
 	if got := adminNames(t, admin); got != "" {
 		t.Fatalf("admin contexts %q", got)
+	}
+}
+
+// The PowerShell hook does not wrap kubectl. It names a file for the session, and on a
+// terminal `use` writes the change there for the prompt to apply. --print-env and a piped
+// stdout still print, so the bash and zsh hook is unchanged.
+func TestUseWritesTheEnvFileForThePromptHook(t *testing.T) {
+	h := ctxHarness(t)
+	file := filepath.Join(t.TempDir(), "terminals", "4242.env")
+	h.env[shell.EnvFileVar] = file
+	h.env[EnvShellPID] = "4242"
+	read := func() string {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+
+	// Not a terminal: the export line is printed and no file is written.
+	_, out, _ := h.run("use", "alpha")
+	if !strings.HasPrefix(out, "export KUBECONFIG=") {
+		t.Fatalf("piped stdout: %q", out)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("env file written although stdout was piped")
+	}
+
+	h.a.StdoutIsTTY = true
+	code, out, e := h.run("use", "alpha")
+	if code != 0 || out != "" || h.spawns != 0 {
+		t.Fatalf("exit %d, stdout %q, subshells %d: %s", code, out, h.spawns, e)
+	}
+	line := read()
+	kc, ok := strings.CutPrefix(line, shell.EnvFileSet)
+	if !ok || !strings.Contains(kc, "4242-") || !strings.Contains(kc, h.a.Paths.ContextFile()) {
+		t.Fatalf("env file line %q, want a pin of shell 4242 and the context file", line)
+	}
+	if _, err := os.Stat(file + ".tmp"); err == nil {
+		t.Fatal("temporary file left behind")
+	}
+
+	code, out, e = h.run("use", "--unset")
+	if code != 0 || out != "" || read() != shell.EnvFileUnset || !strings.Contains(e, "your own kubeconfig again") {
+		t.Fatalf("unset: exit %d, stdout %q, file %q: %s", code, out, read(), e)
+	}
+
+	// --print-env still wins over the file.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ = h.run("use", "alpha", "--print-env")
+	if !strings.HasPrefix(out, "export KUBECONFIG=") {
+		t.Fatalf("--print-env: %q", out)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("env file written with --print-env")
+	}
+}
+
+func TestShellInitPowershell(t *testing.T) {
+	h := ctxHarness(t)
+	code, out, e := h.run("shell-init", "powershell")
+	if code != 0 || e != "" {
+		t.Fatalf("exit %d, stderr %q", code, e)
+	}
+	dir := filepath.Join(h.a.Paths.Root().Home, TerminalsDir)
+	for _, want := range []string{
+		`$env:KUBECTL_PALETTE_SHELL = "$PID"`,
+		"$env:KUBECTL_PALETTE_ENV_FILE = Join-Path " + shell.PSQuote(dir) + ` "$PID.env"`,
+		"function global:prompt {",
+		"if (-not $global:__kubectlPalettePrompt)",
+		"kubectl completion powershell | Out-String | Invoke-Expression",
+		"& kubectl-palette __complete @rest",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("hook lacks %q", want)
+		}
+	}
+	// kubectl is never wrapped: a PowerShell function drops "--" and splits "a,b".
+	if strings.Contains(out, "function kubectl") || strings.Contains(out, "function global:kubectl") {
+		t.Error("the hook wraps kubectl")
+	}
+	if strings.Contains(out, "`") {
+		t.Error("hook holds a backtick")
+	}
+	if code, _, e := h.run("shell-init", "fish"); code == 0 || !strings.Contains(e, "powershell") {
+		t.Errorf("fish: exit %d, %s", code, e)
 	}
 }

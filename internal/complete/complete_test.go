@@ -36,7 +36,7 @@ func TestComplete(t *testing.T) {
 		{"after double dash is kubectl's", []string{"exec", "solo", "--", "ge"}, nil},
 		{"use flags", []string{"use", "--"}, []string{"--admin", "--host", "--no-context", "--no-fuzzy", "--refresh", "--tenant", "--unset"}},
 		{"exec flags", []string{"exec", "--a"}, []string{"--admin"}},
-		{"completion", []string{"completion", ""}, []string{"install"}},
+		{"completion", []string{"completion", ""}, []string{"install", "powershell"}},
 		{"completion flag", []string{"completion", "install", "--"}, []string{"--dir"}},
 		{"shell-init", []string{"shell-init", "z"}, []string{"zsh"}},
 		{"unknown", []string{"nope", ""}, nil},
