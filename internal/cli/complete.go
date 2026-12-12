@@ -130,7 +130,8 @@ Register-ArgumentCompleter -CommandName kubectl -ScriptBlock {
                 $text = $text.Substring(0, $CursorPosition - $start)
                 $inWord = $true
             }
-            $words += $text.Trim([char]39, [char]34)
+            # Names never hold a quote, so every quote is PowerShell's: --tenant="dev" is dev.
+            $words += $text.Replace([string][char]39, '').Replace([string][char]34, '')
         }
         if (-not $inWord) { $words += '' }
         $sep = [string][char]31
