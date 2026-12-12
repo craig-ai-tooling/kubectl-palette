@@ -119,14 +119,14 @@ func CompleteAll(idx *index.Index, entries, contexts []string, words []string) [
 		return Clusters(idx, cur)
 	case "completion":
 		if len(prior) == 0 {
-			return filter([]string{"install"}, cur)
+			return filter([]string{"install", "powershell"}, cur)
 		}
 		if strings.HasPrefix(cur, "-") {
 			return filter([]string{"--dir"}, cur)
 		}
 	case "shell-init":
 		if len(prior) == 0 {
-			return filter([]string{"bash", "zsh"}, cur)
+			return filter([]string{"bash", "zsh", "powershell"}, cur)
 		}
 	case "login":
 		if strings.HasPrefix(cur, "-") {

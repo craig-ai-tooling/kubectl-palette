@@ -371,6 +371,36 @@ Rules that follow from the table:
   completion). The binary answers as that completer when started under that name, so a
   symlink is enough. `kubectl palette completion install` creates it next to the binary
   (or in `--dir`). `shell-init` prints a one-line hint on stderr when the link is missing.
+- Windows (12/11/26). kubectl builds a plugin's completion command from its file name, and
+  on Windows that is `kubectl-palette.exe`: it registers `palette.exe`, offers that for
+  `kubectl pal<TAB>`, and answers `kubectl __complete palette use ""` with "unable to find
+  a command" (seen with a user's kubectl). `completion powershell` prints a script that
+  loads kubectl's completion, then registers a completer for `kubectl` that sends the
+  words after `palette` to `kubectl-palette __complete_env` and offers `palette.exe` as
+  `palette`. It needs no completer file, so an upgrade cannot leave a stale copy.
+  The words travel in `KUBECTL_PALETTE_COMP_WORDS` (a unit separator, then the words
+  joined by it), not as arguments: Windows PowerShell and the legacy argument mode of
+  PowerShell 7 drop an empty argument, and the word being completed is often empty. Only
+  the words up to the cursor are sent. A candidate with a character outside
+  `[A-Za-z0-9_./:=@%+,-]` is inserted single-quoted, because cluster names come from the
+  server and unquoted text on a command line runs. A first version, with arguments and the
+  completer file, was checked by a user in Windows PowerShell 5.1. This form is run in
+  PowerShell 7.7 on Linux only. No automated test runs PowerShell.
+- PowerShell hook (12/11/26). Without a hook, `use` on Windows starts `%COMSPEC%`, so a
+  PowerShell user lands in `cmd.exe` (reported by a user). A PowerShell function named
+  `kubectl` is not an option: PowerShell removes `--` from a function's arguments and
+  splits `a,b` in two, so `kubectl exec pod -- ls` and `-l a=b,c` would break (run in
+  PowerShell 7.7). `shell-init powershell` therefore leaves kubectl alone. It sets
+  `KUBECTL_PALETTE_SHELL` to the session's PID and `KUBECTL_PALETTE_ENV_FILE` to
+  `<root Home>/terminals/<pid>.env`, and wraps `prompt`. On a terminal with that variable
+  set, `use` writes `KUBECONFIG=<value>` (or `unset` for `--unset`) to the file, replaced
+  whole, and starts no subshell. The next prompt applies the line and removes the file.
+  `--print-env` and a piped stdout still print the export line. Limits: the change lands at
+  the next prompt, so a second command on the same line sees the old cluster; a child shell
+  that inherits the variables and loads no hook writes to its parent's file. The script
+  ends with the completion script, so one profile line gives both. Run in PowerShell 7.7 on
+  Linux: prompt apply and unset, loading twice, completion of subcommands. Not run on
+  Windows.
 - Candidates come from the index file only. A name used in two projects is offered as
   `project/cluster`. Subcommand names and flags are completed too, but nothing after `--`.
   Cluster names come from the selected tenant's index. `--tenant` and `tenant <TAB>`

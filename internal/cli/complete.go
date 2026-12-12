@@ -87,10 +87,86 @@ func (a *App) completerInstalled() bool {
 	return err == nil
 }
 
-// completion handles `completion install [--dir <dir>]`.
+// EnvCompWords carries the words to complete from the PowerShell completer to
+// `__complete_env`: a unit separator (0x1f), then the words joined by it. Arguments are not
+// used because PowerShell drops an empty argument to a native command in Windows
+// PowerShell and in the legacy argument mode of PowerShell 7, and the word being completed
+// is often empty. The leading separator keeps the value from being empty, which PowerShell
+// treats as unsetting the variable.
+const EnvCompWords = "KUBECTL_PALETTE_COMP_WORDS"
+
+// compWords reads EnvCompWords. ok is false when the variable is not in that form.
+func compWords(v string) (words []string, ok bool) {
+	rest, ok := strings.CutPrefix(v, "\x1f")
+	if !ok {
+		return nil, false
+	}
+	return strings.Split(rest, "\x1f"), true
+}
+
+// powershellCompletion is the script `completion powershell` prints. On Windows kubectl
+// names a plugin's completion command after its file, kubectl-palette.exe, so it registers
+// "palette.exe" and `kubectl palette <TAB>` never reaches the completer. The script loads
+// kubectl's own completion, then wraps it: words after `kubectl palette` go straight to
+// this binary, and kubectl's "palette.exe" suggestion is offered as "palette".
+//
+// Only the words up to the cursor are sent, and the one under the cursor is cut there, so
+// completing in the middle of a line completes that word. A candidate that is not made of
+// plain characters is single-quoted: cluster names come from the Palette server, and an
+// unquoted "x; calc" would run when the line is entered.
+const powershellCompletion = `kubectl completion powershell | Out-String | Invoke-Expression
+$global:__kubectlPaletteOrig = ${__kubectlCompleterBlock}
+Register-ArgumentCompleter -CommandName kubectl -ScriptBlock {
+    param($WordToComplete, $CommandAst, $CursorPosition)
+    $els = @($CommandAst.CommandElements)
+    if ($els.Count -ge 2 -and $els[1].Extent.Text -eq 'palette' -and $CursorPosition -gt $els[1].Extent.EndOffset) {
+        $words = @()
+        $inWord = $false
+        foreach ($el in ($els | Select-Object -Skip 2)) {
+            $start = $el.Extent.StartOffset
+            if ($start -ge $CursorPosition) { break }
+            $text = $el.Extent.Text
+            if ($el.Extent.EndOffset -ge $CursorPosition) {
+                $text = $text.Substring(0, $CursorPosition - $start)
+                $inWord = $true
+            }
+            # Names never hold a quote, so every quote is PowerShell's: --tenant="dev" is dev.
+            $words += $text.Replace([string][char]39, '').Replace([string][char]34, '')
+        }
+        if (-not $inWord) { $words += '' }
+        $sep = [string][char]31
+        $env:KUBECTL_PALETTE_COMP_WORDS = $sep + ($words -join $sep)
+        try {
+            $lines = @(& kubectl-palette __complete_env 2>$null)
+        } finally {
+            Remove-Item Env:KUBECTL_PALETTE_COMP_WORDS -ErrorAction SilentlyContinue
+        }
+        $lines | Where-Object { $_ -and $_ -notmatch '^:\d+$' } | ForEach-Object {
+            $name = ($_ -split [char]9)[0]
+            $insert = $name
+            if ($name -notmatch '^[A-Za-z0-9_./:=@%+,-]+$') {
+                $insert = [char]39 + $name.Replace([string][char]39, [string][char]39 + [char]39) + [char]39
+            }
+            [System.Management.Automation.CompletionResult]::new($insert, $name, 'ParameterValue', $name)
+        }
+    } elseif ($global:__kubectlPaletteOrig) {
+        & $global:__kubectlPaletteOrig $WordToComplete $CommandAst $CursorPosition | ForEach-Object {
+            if ($_.CompletionText.Trim() -eq 'palette.exe') {
+                [System.Management.Automation.CompletionResult]::new('palette ', 'palette', $_.ResultType, 'palette')
+            } else { $_ }
+        }
+    }
+}
+`
+
+// completion handles `completion install [--dir <dir>]` and `completion powershell`.
 func (a *App) completion(args []string) error {
+	if len(args) == 1 && args[0] == "powershell" {
+		_, err := io.WriteString(a.Stdout, powershellCompletion)
+		return err
+	}
 	if len(args) == 0 || args[0] != "install" {
-		return errors.New("usage: kubectl palette completion install [--dir <dir>]")
+		return errors.New("usage: kubectl palette completion install [--dir <dir>] | completion powershell")
 	}
 	fs := newFlags("completion install", a.Stderr)
 	dir := fs.String("dir", "", "directory on PATH to put the completer in (default: next to this binary)")
@@ -107,6 +183,9 @@ func (a *App) completion(args []string) error {
 	fmt.Fprintf(a.Stderr, "installed %s -> %s\n", link, target)
 	if _, err := a.lookPath(CompleterName); err != nil {
 		fmt.Fprintf(a.Stderr, "%s is not on PATH, so kubectl will not find the completer. Add it to PATH.\n", filepath.Dir(link))
+	} else if runtime.GOOS == "windows" {
+		// kubectl on Windows does not route `kubectl palette <TAB>` to the completer.
+		fmt.Fprintf(a.Stderr, "On Windows, kubectl does not complete plugin arguments by itself. Add this line to your PowerShell profile ($PROFILE). It also makes \"use\" switch the current window:\n  %s\n", powershellHookLine)
 	} else {
 		fmt.Fprintln(a.Stderr, "done: kubectl palette use <TAB> now completes cluster names (kubectl 1.26 or newer)")
 	}

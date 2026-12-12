@@ -91,8 +91,8 @@ commands:
   logout       log out of one tenant or all: logout [--tenant <name>] [--all] [--keep-contexts]
   admin-credential  exec-credential plugin used by admin contexts
   token        exec-credential plugin used by the kubeconfigs: token [--tenant <name>] [--issuer-id <id>]
-  shell-init   print the shell hook: shell-init zsh|bash
-  completion   tab completion for kubectl: completion install [--dir <dir>]
+  shell-init   print the shell hook: shell-init zsh|bash|powershell
+  completion   tab completion for kubectl: completion install [--dir <dir>] | completion powershell
   version      print the version
 
 A tenant is chosen by --tenant, then $KUBECTL_PALETTE_TENANT, then the active tenant
@@ -159,6 +159,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		err = a.completion(rest)
 	case "__complete":
 		a.complete(rest)
+	case "__complete_env":
+		// The PowerShell completer: the words come in a variable, not as arguments.
+		if words, ok := compWords(a.Getenv(EnvCompWords)); ok {
+			a.complete(words)
+		}
 	case "help", "-h", "--help":
 		fmt.Fprint(a.Stdout, usage)
 	default:
@@ -738,12 +743,38 @@ func (a *App) use(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.Stdout, shell.ExportKubeconfig(kc))
 		return nil
 	}
+	if f := a.Getenv(shell.EnvFileVar); f != "" {
+		return writeEnvFile(f, shell.EnvFileSet+kc)
+	}
 	if a.SpawnShell == nil {
 		return errors.New("no shell to start; use the shell hook: eval \"$(kubectl-palette shell-init bash)\"")
 	}
 	fmt.Fprintln(a.Stderr, "no shell hook installed, starting a subshell (exit to leave). See: kubectl palette shell-init")
-	fmt.Fprintln(a.Stderr, "(if kubectl is an alias in your shell, load the hook after the alias)")
+	if runtime.GOOS == "windows" {
+		fmt.Fprintf(a.Stderr, "(PowerShell: add this line to $PROFILE, then \"use\" switches this window: %s)\n", powershellHookLine)
+	} else {
+		fmt.Fprintln(a.Stderr, "(if kubectl is an alias in your shell, load the hook after the alias)")
+	}
 	return a.SpawnShell(kc)
+}
+
+// powershellHookLine is what a PowerShell profile needs for the hook and completion.
+const powershellHookLine = "kubectl palette shell-init powershell | Out-String | Invoke-Expression"
+
+// writeEnvFile leaves one line for the PowerShell prompt hook to apply. The file sits in
+// the plugin home and is replaced whole, so the prompt never reads half a line.
+func writeEnvFile(path, line string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("write %s: %w", shell.EnvFileVar, err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(line+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", shell.EnvFileVar, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("write %s: %w", shell.EnvFileVar, err)
+	}
+	return nil
 }
 
 // unsetKubeconfig is `use --unset`. The shell hook evals what it prints, so this terminal
@@ -755,6 +786,18 @@ func (a *App) unsetKubeconfig(flagPrint bool) error {
 			fmt.Fprintln(a.Stdout, shell.ExportKubeconfig(a.adminKubeconfigList(f)))
 		} else {
 			fmt.Fprintln(a.Stdout, shell.UnsetKubeconfig)
+		}
+		fmt.Fprintln(a.Stderr, "this terminal uses your own kubeconfig again")
+		return nil
+	}
+	if f := a.Getenv(shell.EnvFileVar); f != "" {
+		a.noteUnpinnedExtras()
+		line := shell.EnvFileUnset
+		if adm := a.adminFileListed(); adm != "" {
+			line = shell.EnvFileSet + a.adminKubeconfigList(adm)
+		}
+		if err := writeEnvFile(f, line); err != nil {
+			return err
 		}
 		fmt.Fprintln(a.Stderr, "this terminal uses your own kubeconfig again")
 		return nil
@@ -1011,7 +1054,16 @@ func (a *App) clearClusterFiles(adminOnly bool) (admin int, errs []error) {
 
 func (a *App) shellInit(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: kubectl palette shell-init zsh|bash")
+		return errors.New("usage: kubectl palette shell-init zsh|bash|powershell")
+	}
+	if args[0] == "powershell" {
+		// The hook, the admin context file, then completion: one profile line gives all three.
+		fmt.Fprint(a.Stdout, shell.InitPowershell(a.terminalDir(), EnvShellPID))
+		if a.contextsEnabled() {
+			fmt.Fprint(a.Stdout, shell.AddKubeconfigPowershell(strings.Join(a.defaultKubeconfigs(), string(os.PathListSeparator)), absOr(a.Paths.AdminContextFile())))
+		}
+		fmt.Fprint(a.Stdout, powershellCompletion)
+		return nil
 	}
 	s, err := shell.Init(args[0])
 	if err != nil {

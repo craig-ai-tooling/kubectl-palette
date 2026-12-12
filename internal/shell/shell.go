@@ -70,5 +70,56 @@ func Init(sh string) (string, error) {
 	case "bash":
 		return "_kp_alias_now=\"${BASH_ALIASES[kubectl]-}\"\n" + keepAlias + body, nil
 	}
-	return "", fmt.Errorf("unsupported shell %q: use zsh or bash", sh)
+	return "", fmt.Errorf("unsupported shell %q: use zsh, bash or powershell", sh)
+}
+
+// EnvFileVar names the file a prompt hook reads. PowerShell cannot wrap kubectl in a
+// function the way bash and zsh do: a PowerShell function drops "--" and splits "a,b" into
+// two arguments, so "kubectl exec pod -- ls" and "-l a=b,c" would break. The hook leaves
+// kubectl alone. It sets this variable for the session, "use" writes what should change to
+// the file, and the prompt applies and removes it.
+const EnvFileVar = "KUBECTL_PALETTE_ENV_FILE"
+
+// EnvFileSet and EnvFileUnset are the two forms of the file's first line.
+const (
+	EnvFileSet   = "KUBECONFIG="
+	EnvFileUnset = "unset"
+)
+
+// PSQuote single-quotes s for PowerShell.
+func PSQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// InitPowershell returns the PowerShell hook. dir is where the per-session files go, and
+// shellVar is the variable that carries the session's PID for terminal pins.
+func InitPowershell(dir, shellVar string) string {
+	return fmt.Sprintf(`$env:%[2]s = "$PID"
+$env:%[3]s = Join-Path %[1]s "$PID.env"
+if (-not $global:__kubectlPalettePrompt) { $global:__kubectlPalettePrompt = $function:prompt }
+function global:prompt {
+    $kpFile = $env:%[3]s
+    if ($kpFile -and (Test-Path -LiteralPath $kpFile)) {
+        $kpLine = Get-Content -LiteralPath $kpFile -TotalCount 1 -Encoding UTF8
+        Remove-Item -LiteralPath $kpFile -ErrorAction SilentlyContinue
+        if ($kpLine -eq '%[5]s') {
+            Remove-Item Env:KUBECONFIG -ErrorAction SilentlyContinue
+        } elseif ($kpLine -and $kpLine.StartsWith('%[4]s')) {
+            $env:KUBECONFIG = $kpLine.Substring(%[6]d)
+        }
+    }
+    & $global:__kubectlPalettePrompt
+}
+`, PSQuote(dir), shellVar, EnvFileVar, EnvFileSet, EnvFileUnset, len(EnvFileSet))
+}
+
+// AddKubeconfigPowershell is AddKubeconfig for PowerShell.
+func AddKubeconfigPowershell(base, adminFile string) string {
+	return fmt.Sprintf(`if (Test-Path -LiteralPath %[2]s) {
+    $kpSep = [IO.Path]::PathSeparator
+    if (-not $env:KUBECONFIG) {
+        $env:KUBECONFIG = %[1]s + $kpSep + %[2]s
+    } elseif (($env:KUBECONFIG -split [regex]::Escape($kpSep)) -notcontains %[2]s) {
+        $env:KUBECONFIG = $env:KUBECONFIG + $kpSep + %[2]s
+    }
+}
+`, PSQuote(base), PSQuote(adminFile))
 }

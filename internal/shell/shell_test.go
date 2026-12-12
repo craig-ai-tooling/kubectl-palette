@@ -157,3 +157,11 @@ func TestHookWithKubectlAlias(t *testing.T) {
 		}
 	}
 }
+
+func TestPSQuote(t *testing.T) {
+	for in, want := range map[string]string{`C:\Users\me`: `'C:\Users\me'`, "it's": "'it''s'", "": "''"} {
+		if got := PSQuote(in); got != want {
+			t.Errorf("PSQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

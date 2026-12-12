@@ -138,6 +138,17 @@ Install the shell hook once (zsh or bash). Without it, `use` opens a subshell.
 eval "$(kubectl-palette shell-init zsh)"     # put this in ~/.zshrc
 ```
 
+PowerShell (Windows): add this line to `$PROFILE`. It installs the hook and tab completion
+together, and it also loads kubectl's own completion.
+
+```
+kubectl palette shell-init powershell | Out-String | Invoke-Expression
+```
+
+The PowerShell hook does not wrap `kubectl`. `use` leaves the change in a file and the
+next prompt applies it, so in `kubectl palette use x; kubectl get nodes` on one line the
+second command still runs against the previous cluster.
+
 If `kubectl` is an alias in your shell (for example `alias kubectl=kubecolor`), put the
 hook line after the alias. The hook takes over the alias and still runs it for every
 command other than `kubectl palette use`.
@@ -150,6 +161,21 @@ network call. Use `--dir <dir>` to put the link in another directory on PATH.
 ```
 kubectl palette completion install
 ```
+
+On Windows, kubectl names a plugin's completion after its file, `kubectl-palette.exe`, so
+`kubectl palette <TAB>` never reaches the completer. The `shell-init powershell` line
+above covers it. For completion without the hook:
+
+```
+kubectl palette completion powershell | Out-String | Invoke-Expression
+```
+
+Either line loads kubectl's own completion too, so it replaces a
+`kubectl completion powershell` line.
+
+PowerShell cycles through candidates one at a time. For a menu of all of them, add
+`Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete`, which changes Tab for every
+command.
 
 Then name a cluster and use plain kubectl:
 
