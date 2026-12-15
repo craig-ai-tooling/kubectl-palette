@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -52,6 +53,21 @@ func (m ClusterMeta) HostUID() string { return strings.TrimSpace(m.Annotations[H
 type Project struct {
 	UID  string
 	Name string
+}
+
+// deniedCodes are the error codes Palette uses for a permission refusal. It sends them
+// with status 403 and also with 500 (seen 12/14/26).
+var deniedCodes = map[string]bool{"AccessDenied": true, "ResourceAccessDenied": true, "OperationForbidden": true}
+
+// deniedCode returns the "code" of an error body when it is a permission code, else "".
+func deniedCode(body []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &e) != nil || !deniedCodes[e.Code] {
+		return ""
+	}
+	return e.Code
 }
 
 // do sends one request, with a single renew-and-retry on 401.
@@ -101,7 +117,11 @@ func (c *Client) do(ctx context.Context, method, path string, projectUID string,
 		case resp.StatusCode == http.StatusForbidden:
 			return nil, fmt.Errorf("%s %s: %w", method, path, ErrForbidden)
 		case resp.StatusCode/100 != 2:
-			// The body is not echoed: it can carry request details.
+			// The body is not echoed: it can carry request details. Only the error code is
+			// read, and it is shown only when it is one of the known permission codes.
+			if code := deniedCode(data); code != "" {
+				return nil, fmt.Errorf("%s %s: HTTP %d %s: %w", method, path, resp.StatusCode, code, ErrForbidden)
+			}
 			return nil, fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
 		}
 		return data, nil
@@ -141,6 +161,48 @@ func (c *Client) metadata(ctx context.Context, projectUID string) ([]ClusterMeta
 		out = append(out, ClusterMeta{Name: i.Name, UID: i.UID, Annotations: i.Annotations, Deletion: i.Deletion})
 	}
 	return out, nil
+}
+
+// ProjectClusters lists the clusters of one project with the plain cluster listing
+// (GET /v1/spectroclusters), 100 at a time, following listmeta.continue. Its items carry
+// the same metadata fields as the dashboard listing.
+func (c *Client) ProjectClusters(ctx context.Context, projectUID string) ([]ClusterMeta, error) {
+	var out []ClusterMeta
+	cont := ""
+	for {
+		path := "/v1/spectroclusters?limit=100"
+		if cont != "" {
+			path += "&continue=" + url.QueryEscape(cont)
+		}
+		b, err := c.do(ctx, http.MethodGet, path, projectUID, nil)
+		if err != nil {
+			return nil, err
+		}
+		var raw struct {
+			Items []struct {
+				Metadata struct {
+					Name        string            `json:"name"`
+					UID         string            `json:"uid"`
+					Annotations map[string]string `json:"annotations"`
+					Deletion    string            `json:"deletionTimestamp"`
+				} `json:"metadata"`
+			} `json:"items"`
+			ListMeta struct {
+				Continue string `json:"continue"`
+			} `json:"listmeta"`
+		}
+		if err := json.Unmarshal(b, &raw); err != nil {
+			return nil, fmt.Errorf("parse cluster list: %w", err)
+		}
+		for _, i := range raw.Items {
+			m := i.Metadata
+			out = append(out, ClusterMeta{Name: m.Name, UID: m.UID, Annotations: m.Annotations, Deletion: m.Deletion})
+		}
+		if raw.ListMeta.Continue == "" || raw.ListMeta.Continue == cont {
+			return out, nil
+		}
+		cont = raw.ListMeta.Continue
+	}
 }
 
 // Projects lists projects so project uids can be shown as names.

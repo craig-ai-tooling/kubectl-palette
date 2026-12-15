@@ -100,3 +100,78 @@ func TestMetadataHostClusterAnnotation(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 }
+
+func TestErrorCodeMapsToForbidden(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		forbidden bool
+		wantText  string
+	}{
+		{"500 ResourceAccessDenied", 500, `{"code":"ResourceAccessDenied","message":"Project 'SECRET-NAME' access denied"}`, true, "HTTP 500 ResourceAccessDenied"},
+		{"500 OperationForbidden", 500, `{"code":"OperationForbidden","message":"Operation 'cluster.get' is forbidden SECRET-NAME"}`, true, "HTTP 500 OperationForbidden"},
+		{"500 AccessDenied", 500, `{"code":"AccessDenied","message":"SECRET-NAME"}`, true, "HTTP 500 AccessDenied"},
+		{"400 AccessDenied", 400, `{"code":"AccessDenied","message":"SECRET-NAME"}`, true, "HTTP 400 AccessDenied"},
+		{"500 other code", 500, `{"code":"InternalError","message":"SECRET-NAME"}`, false, "HTTP 500"},
+		{"500 no code", 500, `{"message":"SECRET-NAME"}`, false, "HTTP 500"},
+		{"500 non-JSON", 500, `SECRET-NAME ResourceAccessDenied`, false, "HTTP 500"},
+		{"500 empty", 500, ``, false, "HTTP 500"},
+		{"403 plain", 403, `SECRET-NAME`, true, "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "t", nil }}
+			_, err := c.ProjectMetadata(context.Background(), "p")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if errors.Is(err, ErrForbidden) != tc.forbidden {
+				t.Errorf("Is ErrForbidden = %v, want %v (%v)", !tc.forbidden, tc.forbidden, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("err = %q, want it to hold %q", err, tc.wantText)
+			}
+			if strings.Contains(err.Error(), "SECRET-NAME") || strings.Contains(err.Error(), "message") {
+				t.Errorf("error echoes the body: %q", err)
+			}
+		})
+	}
+}
+
+func TestProjectClustersPages(t *testing.T) {
+	var queries []string
+	var projects []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/spectroclusters" {
+			http.NotFound(w, r)
+			return
+		}
+		queries = append(queries, r.URL.RawQuery)
+		projects = append(projects, r.Header.Get("ProjectUid"))
+		switch r.URL.Query().Get("continue") {
+		case "":
+			w.Write([]byte(`{"items":[{"metadata":{"name":"a","uid":"u1","annotations":{"permissions":"x"},"deletionTimestamp":"0001-01-01T00:00:00Z"}}],"listmeta":{"continue":"tok 1"}}`))
+		case "tok 1":
+			w.Write([]byte(`{"items":[{"metadata":{"name":"b","uid":"u2"}}],"listmeta":{}}`))
+		default:
+			http.Error(w, "bad", 500)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "t", nil }}
+	got, err := c.ProjectClusters(context.Background(), "p1")
+	if err != nil || len(got) != 2 || got[0].Name != "a" || got[1].UID != "u2" || got[0].Annotations["permissions"] != "x" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(queries) != 2 || queries[0] != "limit=100" || queries[1] != "limit=100&continue=tok+1" {
+		t.Errorf("queries = %v", queries)
+	}
+	if projects[0] != "p1" || projects[1] != "p1" {
+		t.Errorf("project headers = %v", projects)
+	}
+}

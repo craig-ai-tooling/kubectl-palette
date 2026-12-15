@@ -292,6 +292,9 @@ func TestBuildListsByProjectWhenTenantListingIsForbidden(t *testing.T) {
 					default:
 						fmt.Fprintf(w, `{"items":[%s]}`, body)
 					}
+				case "/v1/spectroclusters":
+					// The plain list refuses what the dashboard call refused.
+					w.WriteHeader(http.StatusForbidden)
 				default:
 					http.NotFound(w, r)
 				}
@@ -350,3 +353,110 @@ func (forbiddenSrc) Metadata(context.Context) ([]palette.ClusterMeta, error) {
 	return nil, palette.ErrForbidden
 }
 func (forbiddenSrc) Projects(context.Context) ([]palette.Project, error) { return nil, nil }
+
+// The dashboard listing refuses some resource-role users that the plain cluster list
+// accepts (seen 12/14/26, HTTP 500 ResourceAccessDenied). byProject then falls back to
+// GET /v1/spectroclusters for that project, through the real client.
+func TestBuildFallsBackToPlainListPerProject(t *testing.T) {
+	denied := `{"code":"ResourceAccessDenied","message":"Project access denied"}`
+	for _, tc := range []struct {
+		name      string
+		dashboard int // status of the dashboard call for p1
+		plain     int // status of the plain list for p1, 200 pages through continue
+		want      []string
+		skipped   []string
+		plainHits int32
+	}{
+		{"fallback pages through continue", 500, 200, []string{"Dev/other", "Mine/one", "Mine/two"}, nil, 2},
+		{"dashboard works, no fallback", 200, 200, []string{"Dev/other", "Mine/dash"}, nil, 0},
+		{"both refused, project skipped", 500, 500, []string{"Dev/other"}, []string{"p1"}, 1},
+		{"dashboard 403, plain works", 403, 200, []string{"Dev/other", "Mine/one", "Mine/two"}, nil, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var plainHits, tenantWide atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proj := r.Header.Get("ProjectUid")
+				switch r.URL.Path {
+				case "/v1/users/me":
+					fmt.Fprint(w, `{"status":{"projectPermissions":{"p1":["cluster.get"],"p2":["cluster.get"]}}}`)
+				case "/v1/dashboard/projects":
+					fmt.Fprint(w, `{"items":[{"metadata":{"name":"Mine","uid":"p1"}},{"metadata":{"name":"Dev","uid":"p2"}}]}`)
+				case "/v1/dashboard/spectroclusters/metadata":
+					switch {
+					case proj == "":
+						tenantWide.Add(1)
+						w.WriteHeader(http.StatusForbidden)
+					case proj == "p2":
+						fmt.Fprint(w, `{"items":[{"name":"other","uid":"u9"}]}`)
+					case tc.dashboard == 200:
+						fmt.Fprint(w, `{"items":[{"name":"dash","uid":"u7"}]}`)
+					default:
+						w.WriteHeader(tc.dashboard)
+						if tc.dashboard == 500 {
+							fmt.Fprint(w, denied)
+						}
+					}
+				case "/v1/spectroclusters":
+					if proj != "p1" {
+						t.Errorf("plain list for project %q", proj)
+					}
+					plainHits.Add(1)
+					switch {
+					case tc.plain != 200:
+						w.WriteHeader(tc.plain)
+						fmt.Fprint(w, denied)
+					case r.URL.Query().Get("continue") == "":
+						fmt.Fprint(w, `{"items":[{"metadata":{"name":"one","uid":"u1"}}],"listmeta":{"continue":"c2"}}`)
+					default:
+						fmt.Fprint(w, `{"items":[{"metadata":{"name":"two","uid":"u2"}}],"listmeta":{}}`)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			cl := &palette.Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "t", nil }}
+			idx, err := Build(context.Background(), cl, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, c := range idx.Clusters {
+				got = append(got, c.Ref())
+			}
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("refs = %v, want %v", got, tc.want)
+			}
+			if !reflect.DeepEqual(idx.SkippedProjects, tc.skipped) {
+				t.Errorf("skipped = %v, want %v", idx.SkippedProjects, tc.skipped)
+			}
+			if n := plainHits.Load(); n != tc.plainHits {
+				t.Errorf("plain list calls = %d, want %d", n, tc.plainHits)
+			}
+			if n := tenantWide.Load(); n != 1 {
+				t.Errorf("tenant-wide listings = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A project source without the plain listing keeps today's behaviour: skip on forbidden.
+type noListerSrc struct{ forbiddenSrc }
+
+func (noListerSrc) Me(context.Context) (palette.Me, error) {
+	return palette.Me{ProjectUIDs: []string{"p1", "p2"}}, nil
+}
+func (noListerSrc) ProjectMetadata(_ context.Context, uid string) ([]palette.ClusterMeta, error) {
+	if uid == "p1" {
+		return nil, palette.ErrForbidden
+	}
+	return []palette.ClusterMeta{{Name: "x", UID: "u1"}}, nil
+}
+
+func TestBuildByProjectWithoutLister(t *testing.T) {
+	idx, err := Build(context.Background(), noListerSrc{}, time.Now())
+	if err != nil || len(idx.Clusters) != 1 || !reflect.DeepEqual(idx.SkippedProjects, []string{"p1"}) {
+		t.Fatalf("idx = %+v, err = %v", idx, err)
+	}
+}

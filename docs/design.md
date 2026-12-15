@@ -249,6 +249,15 @@ the same call and a `ProjectUid` header, 8 at a time. A project that answers 403
 out. Any other failure fails the build, so the index is never silently short. A cluster
 returned twice appears once.
 
+On 12/14/26 the project-scoped dashboard call answered HTTP 500 with code
+`ResourceAccessDenied` for about 10 minutes after a user was added to a team, and for a
+Resource role with `cluster.get` but no `cluster.list`. Palette uses 500 for permission
+errors in other places too, so the client reads only the `code` of an error body and treats
+`AccessDenied`, `ResourceAccessDenied` and `OperationForbidden` as forbidden whatever the
+status. When the dashboard call is refused for a project, the build then lists that project
+with `GET /v1/spectroclusters?limit=100`, following `listmeta.continue`, and leaves the
+project out only if that is refused too. The tenant-wide path has no such fallback.
+
 Verified 12/14/26: for a user whose only access is a Resource Role, the project-scoped call
 succeeds and returns only the clusters that match the user's resource filter, so it can
 return zero items. `sync` and `login` then print what Palette answered and what to check

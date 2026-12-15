@@ -86,6 +86,12 @@ type ProjectSource interface {
 	ProjectMetadata(ctx context.Context, projectUID string) ([]palette.ClusterMeta, error)
 }
 
+// ProjectLister is what a ProjectSource may also offer: the plain cluster listing of one
+// project. byProject tries it when the dashboard listing refuses a project.
+type ProjectLister interface {
+	ProjectClusters(ctx context.Context, projectUID string) ([]palette.ClusterMeta, error)
+}
+
 // projectFetches is how many per-project listings run at once.
 const projectFetches = 8
 
@@ -115,6 +121,19 @@ func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterM
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			metas, err := src.ProjectMetadata(ctx, uid)
+			if errors.Is(err, palette.ErrForbidden) {
+				// The dashboard call refuses some resource-role users that the plain list
+				// accepts (seen 12/14/26: HTTP 500 ResourceAccessDenied from the dashboard
+				// call while GET /v1/spectroclusters answered 200). Try the plain list
+				// before leaving the project out. Not used for the tenant-wide listing.
+				if pl, ok := src.(ProjectLister); ok {
+					metas, err = pl.ProjectClusters(ctx, uid)
+					if errors.Is(err, palette.ErrNotFound) {
+						// No plain listing to offer: the dashboard refusal stands.
+						err = palette.ErrForbidden
+					}
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
