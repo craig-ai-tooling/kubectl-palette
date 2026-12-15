@@ -249,6 +249,11 @@ the same call and a `ProjectUid` header, 8 at a time. A project that answers 403
 out. Any other failure fails the build, so the index is never silently short. A cluster
 returned twice appears once.
 
+Verified 12/14/26: for a user whose only access is a Resource Role, the project-scoped call
+succeeds and returns only the clusters that match the user's resource filter, so it can
+return zero items. `sync` and `login` then print what Palette answered and what to check
+(`listed_by_project` in the index records how the listing was made).
+
 The index records the projects left out (`skipped_projects`). While there are any, a
 cluster missing from the index is not known to be gone, so `contexts prune` removes
 nothing of that entry for being absent and says how many projects could not be listed.

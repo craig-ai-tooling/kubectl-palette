@@ -262,6 +262,7 @@ func TestBuildListsByProjectWhenTenantListingIsForbidden(t *testing.T) {
 		{"a forbidden project is left out", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": "403"}, []string{"Mine/menu-dev"}, ""},
 		{"a cluster listed twice appears once", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": item("menu-dev", "u1", "p1")}, []string{"Mine/menu-dev"}, ""},
 		{"a missing project annotation is filled in", map[string]string{"p1": `{"name":"bare","uid":"u9"}`}, []string{"Mine/bare"}, ""},
+		{"a project that lists no clusters", map[string]string{"p1": ""}, nil, ""},
 		{"every project forbidden", map[string]string{"p1": "403", "p2": "403"}, nil, "none of this user's 2 projects allows listing clusters"},
 		{"a failing project fails the build", map[string]string{"p1": item("menu-dev", "u1", "p1"), "p2": "500"}, nil, "HTTP 500"},
 		{"no projects", map[string]string{}, nil, "holds no project permissions"},
@@ -324,6 +325,9 @@ func TestBuildListsByProjectWhenTenantListingIsForbidden(t *testing.T) {
 			sort.Strings(skipped)
 			if !reflect.DeepEqual(idx.SkippedProjects, skipped) || idx.Complete() != (len(skipped) == 0) {
 				t.Errorf("skipped = %v, complete = %v, want %v", idx.SkippedProjects, idx.Complete(), skipped)
+			}
+			if want := len(tc.projects) - len(skipped); idx.ListedByProject != want {
+				t.Errorf("ListedByProject = %d, want %d", idx.ListedByProject, want)
 			}
 			if n := tenantWide.Load(); n != 1 {
 				t.Errorf("tenant-wide listings = %d, want 1", n)
