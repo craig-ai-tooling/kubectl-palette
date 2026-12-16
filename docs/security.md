@@ -114,7 +114,9 @@ It is the only code that writes there.
 - Every write of the context file and the admin context file holds kubectl's own lock,
   `<file>.lock`, from the read to the write, as `kubectl config` does. The plugin waits up
   to 5 seconds for it. A lock held longer fails the write with a warning that names the
-  file to remove; kubectl itself fails at once on that lock.
+  file to remove; kubectl itself fails at once on that lock. For a symlinked file the
+  target's lock is required, and the link's lock is also taken unless its directory is
+  not writable.
 - Known limits. `$KUBECONFIG` is not consulted when choosing the context file; when it is
   set and does not list the file, the plugin prints one note, because kubectl in that shell
   will not see the contexts. The paste-back login has no PKCE because Palette's discovery document advertises

@@ -161,23 +161,58 @@ var KubectlLockWait = 5 * time.Second
 // and writes a kubeconfig: the file <path>.lock, created exclusively and removed on unlock.
 // Holding it across the plugin's read and write means a concurrent `kubectl config` write
 // cannot be lost. kubectl fails at once on a held lock; the plugin waits KubectlLockWait.
+//
+// A symlinked kubeconfig is written through to its target, so the target's lock is required.
+// kubectl run through the link locks the link's name instead, so that lock is taken too when
+// it can be: a held one is waited for, but a link in a directory the user cannot write to
+// is no reason to fail.
 func lockKubeconfig(path string) (func(), error) {
+	target := path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		target = real
+	}
+	var held []string
+	release := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			_ = os.Remove(held[i])
+		}
+	}
+	if target != path {
+		name, err := takeLock(path)
+		switch {
+		case err == nil:
+			held = append(held, name)
+		case !errors.Is(err, os.ErrPermission):
+			return nil, err
+		}
+	}
+	name, err := takeLock(target)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	held = append(held, name)
+	return release, nil
+}
+
+// takeLock creates <path>.lock exclusively, waiting up to KubectlLockWait while it exists.
+func takeLock(path string) (string, error) {
 	name := path + ".lock"
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+		return "", fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 	deadline := time.Now().Add(KubectlLockWait)
 	for {
 		f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
 			f.Close()
-			return func() { _ = os.Remove(name) }, nil
+			return name, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("lock kubeconfig: %w", err)
+			return "", fmt.Errorf("lock kubeconfig: %w", err)
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("kubeconfig %s is locked by %s: if no kubectl config command is running, remove that file", path, name)
+			return "", fmt.Errorf("kubeconfig %s is locked by %s: if no kubectl config command is running, remove that file", path, name)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

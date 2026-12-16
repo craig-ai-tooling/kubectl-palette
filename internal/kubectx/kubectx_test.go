@@ -748,3 +748,71 @@ func TestKubectlLockHeldFails(t *testing.T) {
 		t.Fatalf("kubectl's lock was removed: %v", err)
 	}
 }
+
+// A kubeconfig reached through a symlink in a directory the user cannot write to: the
+// target's lock is taken and the write goes through. A held lock on the link's name (kubectl
+// run through the link) is still waited for.
+func TestKubectlLockThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs symlinks and a directory permission that binds")
+	}
+	for _, tc := range []struct {
+		name       string
+		linkDirRO  bool
+		linkLocked bool
+	}{
+		{"link directory read-only", true, false},
+		{"link lock held by kubectl", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := KubectlLockWait
+			KubectlLockWait = 100 * time.Millisecond
+			t.Cleanup(func() { KubectlLockWait = old })
+			e := newEnv(t)
+			if err := os.MkdirAll(filepath.Dir(e.kc), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(e.kc, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			linkDir := filepath.Join(t.TempDir(), "team")
+			if err := os.Mkdir(linkDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(linkDir, "kubeconfig")
+			if err := os.Symlink(e.kc, link); err != nil {
+				t.Fatal(err)
+			}
+			if tc.linkLocked {
+				if err := os.WriteFile(link+".lock", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.linkDirRO {
+				if err := os.Chmod(linkDir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(linkDir, 0o700) })
+			}
+			_, err := Upsert(link, e.reg, Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil)
+			if tc.linkLocked {
+				if err == nil || !strings.Contains(err.Error(), link+".lock") {
+					t.Fatalf("err %v, want one naming the link's lock", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(e.kc)
+			if !strings.Contains(string(b), "https://a.example.test") {
+				t.Fatalf("target not written:\n%s", b)
+			}
+			for _, l := range []string{e.kc + ".lock", link + ".lock"} {
+				if _, err := os.Stat(l); !os.IsNotExist(err) {
+					t.Fatalf("%s left behind: %v", l, err)
+				}
+			}
+		})
+	}
+}
