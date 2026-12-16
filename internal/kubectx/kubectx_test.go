@@ -858,3 +858,25 @@ func TestKubectlLockSymlinkedDirectory(t *testing.T) {
 		})
 	}
 }
+
+// A symlink to a file that does not exist yet has one lock: the write must not wait on
+// itself.
+func TestKubectlLockDanglingSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	old := KubectlLockWait
+	KubectlLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { KubectlLockWait = old })
+	d := t.TempDir()
+	kc := filepath.Join(d, "config")
+	if err := os.Symlink(filepath.Join(d, "not-yet"), kc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Upsert(kc, filepath.Join(d, "contexts.json"), Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kc + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("lock left behind: %v", err)
+	}
+}

@@ -177,7 +177,7 @@ func lockKubeconfig(path string) (func(), error) {
 			_ = os.Remove(held[i])
 		}
 	}
-	if sameLock(path) {
+	if path == target || sameLock(path) {
 		target = path
 	} else {
 		name, err := takeLock(path)
