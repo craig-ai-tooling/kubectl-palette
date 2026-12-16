@@ -311,3 +311,80 @@ func TestIdentity(t *testing.T) {
 		})
 	}
 }
+
+func jwtIat(iat, exp time.Time) string {
+	h := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	p := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"iat":%d,"exp":%d}`, iat.Unix(), exp.Unix())))
+	return h + "." + p + ".sig"
+}
+
+func TestRenewAt(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		id   string
+		want time.Time
+	}{
+		{"half of a 60 minute token", jwtIat(now, exp), now.Add(30 * time.Minute)},
+		{"no iat: last minute", jwt(exp, "x"), exp.Add(-RefreshMargin)},
+		{"short token: never later than the margin", jwtIat(exp.Add(-90*time.Second), exp), exp.Add(-RefreshMargin)},
+		{"iat after exp: last minute", jwtIat(exp.Add(time.Minute), exp), exp.Add(-RefreshMargin)},
+		{"not a jwt: last minute", "opaque", exp.Add(-RefreshMargin)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (Session{IDToken: tc.id, IDExpiry: exp}).RenewAt(); !got.Equal(tc.want) {
+				t.Fatalf("RenewAt = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A token past half its life is renewed; before half it is served from the file.
+func TestRenewAtHalfLife(t *testing.T) {
+	iat := time.Now().Add(-time.Hour)
+	exp := iat.Add(time.Hour + 20*time.Minute)
+	for _, tc := range []struct {
+		name    string
+		now     time.Time
+		calls   int32
+		renewed bool
+	}{
+		{"first half: cached", iat.Add(30 * time.Minute), 0, false},
+		{"second half: renewed", iat.Add(50 * time.Minute), 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRefresher{now: tc.now, current: "rt-0"}
+			m := newMgr(t, fr, tc.now)
+			id := jwtIat(iat, exp)
+			if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: exp}); err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := m.IDToken(context.Background())
+			if err != nil || fr.calls.Load() != tc.calls || (got != id) != tc.renewed {
+				t.Fatalf("got %q err %v calls %d", got, err, fr.calls.Load())
+			}
+		})
+	}
+}
+
+// Palette unreachable at the early renewal: the cached token is still served, and the next
+// call tries again.
+func TestEarlyRenewalNetworkErrorKeepsCachedToken(t *testing.T) {
+	now := time.Now()
+	fr := &fakeRefresher{now: now, current: "rt-0", err: errors.New("dial tcp: connection refused")}
+	m := newMgr(t, fr, now)
+	id := jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute))
+	if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		got, _, err := m.IDToken(context.Background())
+		if err != nil || got != id || fr.calls.Load() != int32(i) {
+			t.Fatalf("call %d: got %q err %v calls %d", i, got, err, fr.calls.Load())
+		}
+	}
+	if s, _ := m.Load(); s.RefreshToken != "rt-0" || s.IDToken != id {
+		t.Fatalf("failed renewal changed the session: %+v", s)
+	}
+}

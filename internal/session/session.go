@@ -22,7 +22,8 @@ import (
 	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
 )
 
-// RefreshMargin is how long before expiry an ID token is renewed.
+// RefreshMargin is the latest an ID token is renewed: this long before it expires. A token
+// that carries an iat claim is renewed earlier, at half its life (see Session.RenewAt).
 const RefreshMargin = 60 * time.Second
 
 // StaleGrace is the safety margin kept when a cached ID token is used because the refresh
@@ -124,8 +125,24 @@ func (m *Manager) Delete() error {
 	return nil
 }
 
+// RenewAt is when the ID token is renewed. Renewal needs Palette, so it starts half way
+// through the token's life: if Palette is unreachable then, the cached token keeps kubectl
+// working for the other half instead of the last minute only. A token without an iat claim
+// is renewed RefreshMargin before it expires.
+func (s Session) RenewAt() time.Time {
+	last := s.IDExpiry.Add(-RefreshMargin)
+	iat, err := issuedAt(s.IDToken)
+	if err != nil || !iat.Before(s.IDExpiry) {
+		return last
+	}
+	if half := iat.Add(s.IDExpiry.Sub(iat) / 2); half.Before(last) {
+		return half
+	}
+	return last
+}
+
 func (s Session) fresh(now time.Time) bool {
-	return s.IDToken != "" && now.Add(RefreshMargin).Before(s.IDExpiry)
+	return s.IDToken != "" && now.Before(s.RenewAt())
 }
 
 // IDToken returns a valid ID token and its expiry. With a fresh cached token it makes no
@@ -226,13 +243,9 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string) (Session, er
 // Identity reads the email and groups claims of a JWT without verifying it. These are what
 // a cluster's API server uses as the user name and groups.
 func Identity(jwt string) (email string, groups []string, err error) {
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		return "", nil, errors.New("token is not a JWT")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	raw, err := claims(jwt)
 	if err != nil {
-		return "", nil, fmt.Errorf("decode token claims: %w", err)
+		return "", nil, err
 	}
 	var c struct {
 		Email  string   `json:"email"`
@@ -246,13 +259,9 @@ func Identity(jwt string) (email string, groups []string, err error) {
 
 // Expiry reads the exp claim of a JWT without verifying it.
 func Expiry(jwt string) (time.Time, error) {
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		return time.Time{}, errors.New("token is not a JWT")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	raw, err := claims(jwt)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("decode token claims: %w", err)
+		return time.Time{}, err
 	}
 	var c struct {
 		Exp float64 `json:"exp"`
@@ -261,4 +270,32 @@ func Expiry(jwt string) (time.Time, error) {
 		return time.Time{}, errors.New("token has no exp claim")
 	}
 	return time.Unix(int64(c.Exp), 0).UTC(), nil
+}
+
+// issuedAt reads the iat claim of a JWT without verifying it.
+func issuedAt(jwt string) (time.Time, error) {
+	raw, err := claims(jwt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var c struct {
+		Iat float64 `json:"iat"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil || c.Iat == 0 {
+		return time.Time{}, errors.New("token has no iat claim")
+	}
+	return time.Unix(int64(c.Iat), 0).UTC(), nil
+}
+
+// claims returns the decoded payload of a JWT.
+func claims(jwt string) ([]byte, error) {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		return nil, errors.New("token is not a JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return nil, fmt.Errorf("decode token claims: %w", err)
+	}
+	return raw, nil
 }
