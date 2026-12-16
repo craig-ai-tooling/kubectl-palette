@@ -250,6 +250,7 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 		return fmt.Errorf("logged in, but building the cluster index failed (run: kubectl palette sync): %w", err)
 	}
 	fmt.Fprintf(a.Stderr, "logged in; indexed %d clusters in %.1fs\n", len(idx.Clusters), a.now().Sub(start).Seconds())
+	a.noteEmptyIndex(idx)
 	fmt.Fprintf(a.Stderr, "active tenant: %s\n", a.Paths.Entry())
 	a.autoContexts(ctx, idx, noContexts)
 	if len(idx.Clusters) == 1 {
