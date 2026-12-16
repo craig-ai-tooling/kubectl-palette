@@ -3,6 +3,7 @@ package palette
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -173,5 +174,36 @@ func TestProjectClustersPages(t *testing.T) {
 	}
 	if projects[0] != "p1" || projects[1] != "p1" {
 		t.Errorf("project headers = %v", projects)
+	}
+}
+
+// A page token that comes back again means the listing never ended: an error, never a
+// partial list. Covers the same token at once and a cycle across two tokens.
+func TestProjectClustersRepeatedToken(t *testing.T) {
+	for name, pages := range map[string]map[string]string{
+		"same token": {"": "t1", "t1": "t1"},
+		"cycle":      {"": "t1", "t1": "t2", "t2": "t1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls > 10 {
+					http.Error(w, "loop", 500)
+					return
+				}
+				next := pages[r.URL.Query().Get("continue")]
+				fmt.Fprintf(w, `{"items":[{"metadata":{"name":"c%d","uid":"u%d"}}],"listmeta":{"continue":%q}}`, calls, calls, next)
+			}))
+			defer srv.Close()
+			c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "t", nil }}
+			got, err := c.ProjectClusters(context.Background(), "p1")
+			if err == nil || got != nil || !strings.Contains(err.Error(), "repeated a page token") {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if calls > len(pages) {
+				t.Errorf("%d requests for %d pages", calls, len(pages))
+			}
+		})
 	}
 }

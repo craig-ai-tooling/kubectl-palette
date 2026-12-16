@@ -165,10 +165,13 @@ func (c *Client) metadata(ctx context.Context, projectUID string) ([]ClusterMeta
 
 // ProjectClusters lists the clusters of one project with the plain cluster listing
 // (GET /v1/spectroclusters), 100 at a time, following listmeta.continue. Its items carry
-// the same metadata fields as the dashboard listing.
+// the same metadata fields as the dashboard listing. The listing is complete only when a
+// page carries no continue token. A token seen before is an error, so a partial list is
+// never returned as complete (callers prune contexts against it).
 func (c *Client) ProjectClusters(ctx context.Context, projectUID string) ([]ClusterMeta, error) {
 	var out []ClusterMeta
 	cont := ""
+	seen := map[string]bool{}
 	for {
 		path := "/v1/spectroclusters?limit=100"
 		if cont != "" {
@@ -198,10 +201,15 @@ func (c *Client) ProjectClusters(ctx context.Context, projectUID string) ([]Clus
 			m := i.Metadata
 			out = append(out, ClusterMeta{Name: m.Name, UID: m.UID, Annotations: m.Annotations, Deletion: m.Deletion})
 		}
-		if raw.ListMeta.Continue == "" || raw.ListMeta.Continue == cont {
+		next := raw.ListMeta.Continue
+		if next == "" {
 			return out, nil
 		}
-		cont = raw.ListMeta.Continue
+		if seen[next] {
+			return nil, fmt.Errorf("list clusters of project %s: Palette repeated a page token, the listing did not end", projectUID)
+		}
+		seen[next] = true
+		cont = next
 	}
 }
 

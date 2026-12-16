@@ -448,7 +448,7 @@ func (a *App) noteEmptyIndex(idx *index.Index) {
 
 // errEmptyIndex is what a command that needs a cluster says when the index has none.
 func (a *App) errEmptyIndex() error {
-	return fmt.Errorf("the index for tenant entry %q has no clusters: run: kubectl palette sync", a.Paths.Entry())
+	return fmt.Errorf("the index for tenant entry %q has no clusters: run: kubectl palette sync --tenant %s", a.Paths.Entry(), a.Paths.Entry())
 }
 
 func (a *App) loadOrBuildIndex(ctx context.Context) (idx *index.Index, built bool, err error) {

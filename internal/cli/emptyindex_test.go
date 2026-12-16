@@ -72,11 +72,11 @@ func TestUseWithAnEmptyIndex(t *testing.T) {
 		want []string
 	}{
 		{"no name", []string{"use", "--print-env"},
-			[]string{"has no clusters", "kubectl palette sync"}},
+			[]string{"has no clusters", "kubectl palette sync --tenant "}},
 		{"no name, numbered list", []string{"use", "--no-fuzzy", "--print-env"},
-			[]string{"has no clusters", "kubectl palette sync"}},
+			[]string{"has no clusters", "kubectl palette sync --tenant "}},
 		{"a name", []string{"use", "menu-dev", "--print-env"},
-			[]string{`no such cluster: "menu-dev"`, "has no clusters", "kubectl palette sync"}},
+			[]string{`no such cluster: "menu-dev"`, "has no clusters", "kubectl palette sync --tenant "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, time.Now().Add(time.Hour))
