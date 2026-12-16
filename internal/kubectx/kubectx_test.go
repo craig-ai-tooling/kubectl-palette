@@ -834,14 +834,27 @@ func TestKubectlLockSymlinkedDirectory(t *testing.T) {
 	if err := os.Symlink(real, filepath.Join(d, "kube")); err != nil {
 		t.Fatal(err)
 	}
-	kc := filepath.Join(d, "kube", "config")
-	if err := os.WriteFile(kc, nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d, "kube", "config"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upsert(kc, filepath.Join(d, "contexts.json"), Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
+	// ".." after a symlinked directory resolves physically: real-kube/sub/.. is real-kube.
+	if err := os.Mkdir(filepath.Join(real, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(kc + ".lock"); !os.IsNotExist(err) {
-		t.Fatalf("lock left behind: %v", err)
+	if err := os.Symlink(filepath.Join(real, "sub"), filepath.Join(d, "sublink")); err != nil {
+		t.Fatal(err)
+	}
+	for _, kc := range []string{
+		filepath.Join(d, "kube", "config"),
+		d + "/sublink/../config",
+	} {
+		t.Run(kc, func(t *testing.T) {
+			if _, err := Upsert(kc, filepath.Join(t.TempDir(), "contexts.json"), Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(real, "config.lock")); !os.IsNotExist(err) {
+				t.Fatalf("lock left behind: %v", err)
+			}
+		})
 	}
 }
