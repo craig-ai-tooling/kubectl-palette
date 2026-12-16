@@ -816,3 +816,32 @@ func TestKubectlLockThroughSymlink(t *testing.T) {
 		})
 	}
 }
+
+// A kubeconfig in a symlinked directory has one lock, not two: the write must not wait on
+// its own lock.
+func TestKubectlLockSymlinkedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	old := KubectlLockWait
+	KubectlLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { KubectlLockWait = old })
+	d := t.TempDir()
+	real := filepath.Join(d, "real-kube")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(d, "kube")); err != nil {
+		t.Fatal(err)
+	}
+	kc := filepath.Join(d, "kube", "config")
+	if err := os.WriteFile(kc, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Upsert(kc, filepath.Join(d, "contexts.json"), Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kc + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("lock left behind: %v", err)
+	}
+}

@@ -177,7 +177,9 @@ func lockKubeconfig(path string) (func(), error) {
 			_ = os.Remove(held[i])
 		}
 	}
-	if target != path {
+	if sameLock(path, target) {
+		target = path
+	} else {
 		name, err := takeLock(path)
 		switch {
 		case err == nil:
@@ -193,6 +195,19 @@ func lockKubeconfig(path string) (func(), error) {
 	}
 	held = append(held, name)
 	return release, nil
+}
+
+// sameLock reports whether <path>.lock and <target>.lock are one file: path differs from
+// target only through symlinked directories, not a symlink of its own.
+func sameLock(path, target string) bool {
+	if path == target {
+		return true
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	return filepath.Join(dir, filepath.Base(path)) == target
 }
 
 // takeLock creates <path>.lock exclusively, waiting up to KubectlLockWait while it exists.
