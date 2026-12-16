@@ -26,6 +26,7 @@ type fakeRefresher struct {
 	n       int
 	now     time.Time
 	err     error
+	iat     bool // issue tokens with an iat claim of now
 }
 
 func (f *fakeRefresher) Refresh(_ context.Context, rt string) (string, string, error) {
@@ -41,6 +42,9 @@ func (f *fakeRefresher) Refresh(_ context.Context, rt string) (string, string, e
 	f.n++
 	f.current = fmt.Sprintf("rt-%d", f.n)
 	time.Sleep(20 * time.Millisecond)
+	if f.iat {
+		return jwtIat(f.now, f.now.Add(time.Hour)), f.current, nil
+	}
 	return jwt(f.now.Add(time.Hour), fmt.Sprint(f.n)), f.current, nil
 }
 
@@ -386,5 +390,35 @@ func TestEarlyRenewalNetworkErrorKeepsCachedToken(t *testing.T) {
 	}
 	if s, _ := m.Load(); s.RefreshToken != "rt-0" || s.IDToken != id {
 		t.Fatalf("failed renewal changed the session: %+v", s)
+	}
+}
+
+// The time IDToken returns is how long a client may cache the credential: the renewal time
+// for a fresh or renewed token, a short recheck after a failed renewal.
+func TestIDTokenCacheUntil(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for _, tc := range []struct {
+		name      string
+		iat, exp  time.Time
+		refreshEr error
+		want      time.Time
+	}{
+		{"fresh: renewal time", now.Add(-10 * time.Minute), now.Add(50 * time.Minute), nil, now.Add(20 * time.Minute)},
+		{"renewed: the new token's renewal time", now.Add(-40 * time.Minute), now.Add(20 * time.Minute), nil, now.Add(30 * time.Minute)},
+		{"renewal failed: recheck in a minute", now.Add(-40 * time.Minute), now.Add(20 * time.Minute), errors.New("dial tcp: refused"), now.Add(StaleRecheck)},
+		{"renewal failed near expiry: the safety cutoff", now.Add(-59*time.Minute - 30*time.Second), now.Add(30 * time.Second), errors.New("timeout"), now.Add(30*time.Second - StaleGrace)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRefresher{now: now, current: "rt-0", err: tc.refreshEr}
+			fr.iat = true
+			m := newMgr(t, fr, now)
+			if err := m.Save(Session{IDToken: jwtIat(tc.iat, tc.exp), RefreshToken: "rt-0", IDExpiry: tc.exp}); err != nil {
+				t.Fatal(err)
+			}
+			_, until, err := m.IDToken(context.Background())
+			if err != nil || !until.Equal(tc.want) {
+				t.Fatalf("until %v err %v, want %v", until, err, tc.want)
+			}
+		})
 	}
 }

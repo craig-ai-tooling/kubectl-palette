@@ -30,6 +30,10 @@ const RefreshMargin = 60 * time.Second
 // could not reach Palette.
 const StaleGrace = 10 * time.Second
 
+// StaleRecheck is how long a client may cache a token served after a failed renewal before
+// it asks again, so a long-running client retries the renewal while Palette is down.
+const StaleRecheck = 60 * time.Second
+
 // ErrNoSession means the user has to log in again.
 var ErrNoSession = errors.New("no valid session: run: kubectl palette login")
 
@@ -145,15 +149,18 @@ func (s Session) fresh(now time.Time) bool {
 	return s.IDToken != "" && now.Before(s.RenewAt())
 }
 
-// IDToken returns a valid ID token and its expiry. With a fresh cached token it makes no
-// network call and takes no lock.
+// IDToken returns a valid ID token and the time until which a client may cache it: its
+// renewal time (RenewAt), not its expiry, so a long-running client that caches the exec
+// credential also comes back at half life. A token served after a failed renewal may be
+// cached for StaleRecheck at most. With a fresh cached token it makes no network call and
+// takes no lock.
 func (m *Manager) IDToken(ctx context.Context) (string, time.Time, error) {
 	s, err := m.Load()
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if s.fresh(m.now()) {
-		return s.IDToken, s.IDExpiry, nil
+		return s.IDToken, s.cacheUntil(m.now()), nil
 	}
 	cached := s
 	s, err = m.refresh(ctx, "")
@@ -162,11 +169,24 @@ func (m *Manager) IDToken(ctx context.Context) (string, time.Time, error) {
 		// working until it expires. A rejected session or an expired token is an error.
 		if !errors.Is(err, ErrSessionGone) && !errors.Is(err, ErrNoSession) &&
 			cached.IDToken != "" && m.now().Add(StaleGrace).Before(cached.IDExpiry) {
-			return cached.IDToken, cached.IDExpiry, nil
+			until := m.now().Add(StaleRecheck)
+			if last := cached.IDExpiry.Add(-StaleGrace); until.After(last) {
+				until = last
+			}
+			return cached.IDToken, until, nil
 		}
 		return "", time.Time{}, err
 	}
-	return s.IDToken, s.IDExpiry, nil
+	return s.IDToken, s.cacheUntil(m.now()), nil
+}
+
+// cacheUntil is RenewAt, or the expiry when RenewAt has already passed (a token issued with
+// less than RefreshMargin left).
+func (s Session) cacheUntil(now time.Time) time.Time {
+	if t := s.RenewAt(); t.After(now) {
+		return t
+	}
+	return s.IDExpiry
 }
 
 // APIToken returns the refresh token, which is the Palette API session. It does not call

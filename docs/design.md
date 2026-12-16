@@ -169,6 +169,10 @@ Palette, not the need for Palette to issue tokens. A token is renewed at half it
 its `iat` claim), not in its last minute. If Palette cannot be reached then, the cached token
 is still served and each later call tries again, so an outage leaves up to half the token's
 life of working access. A token without `iat` is renewed 60 seconds before it expires.
+`token` reports the renewal time as the credential's `expirationTimestamp`, so a
+long-running client that caches the credential (k9s, a dashboard) also comes back at half
+life. A token served after a failed renewal is reported valid for one minute at most, so
+such a client keeps retrying.
 
 ## Virtual clusters
 
