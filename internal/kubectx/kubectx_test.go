@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func plain(server string) []byte { return src(server, "token") }
 
 func (e env) up(tenant, project, cluster, uid string, source []byte) Record {
 	e.t.Helper()
-	r, err := Upsert(e.kc, e.reg, Entry{Tenant: tenant, Project: project, Cluster: cluster, UID: uid}, source, t0)
+	r, err := Upsert(e.kc, e.reg, Entry{Tenant: tenant, Project: project, Cluster: cluster, UID: uid}, source, t0, nil)
 	if err != nil {
 		e.t.Fatalf("Upsert: %v", err)
 	}
@@ -298,7 +299,7 @@ func TestRefusals(t *testing.T) {
 			if name == "no flag, entry not default" {
 				tenant = "eu"
 			}
-			if _, err := Upsert(e.kc, e.reg, Entry{Tenant: tenant, Project: "p", Cluster: "x", UID: "u9"}, source, t0); err == nil {
+			if _, err := Upsert(e.kc, e.reg, Entry{Tenant: tenant, Project: "p", Cluster: "x", UID: "u9"}, source, t0, nil); err == nil {
 				t.Fatal("expected refusal")
 			}
 			ka, _ := os.ReadFile(e.kc)
@@ -426,7 +427,7 @@ func TestUnparseableKubeconfig(t *testing.T) {
 	e := newEnv(t)
 	e.write("clusters: [this is: not valid yaml\n  - {")
 	before, _ := os.ReadFile(e.kc)
-	if _, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0); err == nil {
+	if _, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err == nil {
 		t.Fatal("Upsert should fail")
 	}
 	if _, err := Remove(e.kc, e.reg, func(Record) bool { return true }); err != nil {
@@ -513,7 +514,7 @@ func TestConcurrentUpserts(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: fmt.Sprintf("c%d", i), UID: fmt.Sprintf("u%d", i)}, plain("https://x.example.test"), t0)
+			_, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: fmt.Sprintf("c%d", i), UID: fmt.Sprintf("u%d", i)}, plain("https://x.example.test"), t0, nil)
 			errs <- err
 		}(i)
 	}
@@ -544,7 +545,7 @@ func TestUpsertAll(t *testing.T) {
 		{Entry{Tenant: "eu", Project: "p2", Cluster: "db", UID: "u6"}, eu("https://6.example.test")},
 	}
 	w0 := writes.Load()
-	res, err := UpsertAll(e.kc, e.reg, items, t0)
+	res, err := UpsertAll(e.kc, e.reg, items, t0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +579,7 @@ func TestUpsertAll(t *testing.T) {
 func TestUpsertAllNoWrites(t *testing.T) {
 	e := newEnv(t)
 	w0 := writes.Load()
-	if res, err := UpsertAll(e.kc, e.reg, nil, t0); err != nil || len(res) != 0 {
+	if res, err := UpsertAll(e.kc, e.reg, nil, t0, nil); err != nil || len(res) != 0 {
 		t.Fatalf("%v %v", res, err)
 	}
 	if writes.Load() != w0 {
@@ -598,7 +599,7 @@ func TestUpsertAllNoWrites(t *testing.T) {
 	res, err := UpsertAll(e.kc, e.reg, []Item{
 		{Entry{Project: "p", Cluster: "a", UID: "u1"}, []byte("garbage: [")},
 		{Entry{Project: "p", Cluster: "b", UID: "u2"}, src("https://s.example.test", "admin")},
-	}, t0)
+	}, t0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +617,7 @@ func TestUpsertAllBadKubeconfigWritesNothing(t *testing.T) {
 	e := newEnv(t)
 	e.write("{ not yaml")
 	before, _ := os.ReadFile(e.kc)
-	if _, err := UpsertAll(e.kc, e.reg, []Item{{Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test")}}, t0); err == nil {
+	if _, err := UpsertAll(e.kc, e.reg, []Item{{Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test")}}, t0, nil); err == nil {
 		t.Fatal("expected error")
 	}
 	after, _ := os.ReadFile(e.kc)
@@ -625,5 +626,125 @@ func TestUpsertAllBadKubeconfigWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(e.reg); err == nil {
 		t.Fatal("registry written")
+	}
+}
+
+// A name defined in another $KUBECONFIG file is taken: kubectl would keep that file's entry.
+func TestUpsertSkipsNamesInOtherKubeconfigs(t *testing.T) {
+	d := t.TempDir()
+	other := filepath.Join(d, "work.yaml")
+	if err := os.WriteFile(other, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: api
+  cluster: {server: https://p-api.example.test}
+contexts:
+- name: web
+  context: {cluster: elsewhere, user: someone}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, cluster string
+		others        []string
+		want          string
+	}{
+		{"context name in another file", "web", []string{other}, "p/web"},
+		{"cluster name in another file", "api", []string{"", filepath.Join(d, "missing"), other}, "p/api"},
+		{"no other files", "web", nil, "web"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			others := append([]string{e.kc}, tc.others...)
+			r, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: tc.cluster, UID: "u1"}, plain("https://a.example.test"), t0, others)
+			if err != nil || r.Context != tc.want {
+				t.Fatalf("context %q err %v, want %q", r.Context, err, tc.want)
+			}
+		})
+	}
+}
+
+// A record keeps its name when another file later defines the same name.
+func TestUpsertKeepsExistingNameClashingWithOtherFile(t *testing.T) {
+	e := newEnv(t)
+	r := e.up("", "p", "web", "u1", plain("https://a.example.test"))
+	other := filepath.Join(t.TempDir(), "o.yaml")
+	if err := os.WriteFile(other, []byte("apiVersion: v1\nkind: Config\ncontexts:\n- name: web\n  context: {cluster: x, user: y}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "web", UID: "u1"}, plain("https://a.example.test"), t0, []string{other})
+	if err != nil || again.Context != r.Context {
+		t.Fatalf("context %q err %v, want %q", again.Context, err, r.Context)
+	}
+}
+
+// The plugin waits for kubectl's <file>.lock, writes, and removes the lock.
+func TestUpsertWaitsForKubectlLock(t *testing.T) {
+	e := newEnv(t)
+	if err := os.MkdirAll(filepath.Dir(e.kc), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock := e.kc + ".lock"
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		close(released)
+		os.Remove(lock)
+	}()
+	if _, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-released:
+	default:
+		t.Fatal("wrote while kubectl held the lock")
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("lock left behind: %v", err)
+	}
+}
+
+// A lock kubectl never releases fails the write, names the lock file, and changes nothing.
+func TestKubectlLockHeldFails(t *testing.T) {
+	old := KubectlLockWait
+	KubectlLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { KubectlLockWait = old })
+	e := newEnv(t)
+	e.up("", "p", "a", "u", plain("https://a.example.test"))
+	before, _ := os.ReadFile(e.kc)
+	regBefore, _ := os.ReadFile(e.reg)
+	if err := os.WriteFile(e.kc+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"upsert", func() error {
+			_, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "b", UID: "u2"}, plain("https://b.example.test"), t0, nil)
+			return err
+		}},
+		{"remove", func() error {
+			_, err := Remove(e.kc, e.reg, func(Record) bool { return true })
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			if err == nil || !strings.Contains(err.Error(), e.kc+".lock") {
+				t.Fatalf("err %v, want one naming the lock file", err)
+			}
+		})
+	}
+	after, _ := os.ReadFile(e.kc)
+	regAfter, _ := os.ReadFile(e.reg)
+	if string(before) != string(after) || string(regBefore) != string(regAfter) {
+		t.Fatal("files changed while kubectl held the lock")
+	}
+	if _, err := os.Stat(e.kc + ".lock"); err != nil {
+		t.Fatalf("kubectl's lock was removed: %v", err)
 	}
 }
