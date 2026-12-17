@@ -363,6 +363,8 @@ func TestSyncBackgroundSkipsWhenLocked(t *testing.T) {
 	}
 }
 
+// The credential's expirationTimestamp is the renewal time, so a client that caches it asks
+// again then. This token has no iat, so that is RefreshMargin before expiry.
 func TestTokenShapeAndZeroNetwork(t *testing.T) {
 	exp := time.Now().Add(30 * time.Minute).Truncate(time.Second)
 	h := newHarness(t, exp)
@@ -378,7 +380,7 @@ func TestTokenShapeAndZeroNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.APIVersion != "client.authentication.k8s.io/v1beta1" || c.Kind != "ExecCredential" ||
-		c.Status.ExpirationTimestamp != exp.UTC().Format(time.RFC3339) || !strings.Contains(c.Status.Token, ".") {
+		c.Status.ExpirationTimestamp != exp.Add(-session.RefreshMargin).UTC().Format(time.RFC3339) || !strings.Contains(c.Status.Token, ".") {
 		t.Fatalf("%+v", c)
 	}
 	if len(h.f.hits) != 0 {

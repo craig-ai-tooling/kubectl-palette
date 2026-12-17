@@ -26,6 +26,7 @@ type fakeRefresher struct {
 	n       int
 	now     time.Time
 	err     error
+	iat     bool // issue tokens with an iat claim of now
 }
 
 func (f *fakeRefresher) Refresh(_ context.Context, rt string) (string, string, error) {
@@ -41,6 +42,9 @@ func (f *fakeRefresher) Refresh(_ context.Context, rt string) (string, string, e
 	f.n++
 	f.current = fmt.Sprintf("rt-%d", f.n)
 	time.Sleep(20 * time.Millisecond)
+	if f.iat {
+		return jwtIat(f.now, f.now.Add(time.Hour)), f.current, nil
+	}
 	return jwt(f.now.Add(time.Hour), fmt.Sprint(f.n)), f.current, nil
 }
 
@@ -307,6 +311,113 @@ func TestIdentity(t *testing.T) {
 			email, groups, err := Identity(tc.jwt)
 			if (err != nil) != tc.bad || email != tc.email || len(groups) != tc.groups {
 				t.Fatalf("Identity = %q %v %v", email, groups, err)
+			}
+		})
+	}
+}
+
+func jwtIat(iat, exp time.Time) string {
+	h := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	p := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"iat":%d,"exp":%d}`, iat.Unix(), exp.Unix())))
+	return h + "." + p + ".sig"
+}
+
+func TestRenewAt(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		id   string
+		want time.Time
+	}{
+		{"half of a 60 minute token", jwtIat(now, exp), now.Add(30 * time.Minute)},
+		{"no iat: last minute", jwt(exp, "x"), exp.Add(-RefreshMargin)},
+		{"short token: never later than the margin", jwtIat(exp.Add(-90*time.Second), exp), exp.Add(-RefreshMargin)},
+		{"iat after exp: last minute", jwtIat(exp.Add(time.Minute), exp), exp.Add(-RefreshMargin)},
+		{"not a jwt: last minute", "opaque", exp.Add(-RefreshMargin)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (Session{IDToken: tc.id, IDExpiry: exp}).RenewAt(); !got.Equal(tc.want) {
+				t.Fatalf("RenewAt = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A token past half its life is renewed; before half it is served from the file.
+func TestRenewAtHalfLife(t *testing.T) {
+	iat := time.Now().Add(-time.Hour)
+	exp := iat.Add(time.Hour + 20*time.Minute)
+	for _, tc := range []struct {
+		name    string
+		now     time.Time
+		calls   int32
+		renewed bool
+	}{
+		{"first half: cached", iat.Add(30 * time.Minute), 0, false},
+		{"second half: renewed", iat.Add(50 * time.Minute), 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRefresher{now: tc.now, current: "rt-0"}
+			m := newMgr(t, fr, tc.now)
+			id := jwtIat(iat, exp)
+			if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: exp}); err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := m.IDToken(context.Background())
+			if err != nil || fr.calls.Load() != tc.calls || (got != id) != tc.renewed {
+				t.Fatalf("got %q err %v calls %d", got, err, fr.calls.Load())
+			}
+		})
+	}
+}
+
+// Palette unreachable at the early renewal: the cached token is still served, and the next
+// call tries again.
+func TestEarlyRenewalNetworkErrorKeepsCachedToken(t *testing.T) {
+	now := time.Now()
+	fr := &fakeRefresher{now: now, current: "rt-0", err: errors.New("dial tcp: connection refused")}
+	m := newMgr(t, fr, now)
+	id := jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute))
+	if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		got, _, err := m.IDToken(context.Background())
+		if err != nil || got != id || fr.calls.Load() != int32(i) {
+			t.Fatalf("call %d: got %q err %v calls %d", i, got, err, fr.calls.Load())
+		}
+	}
+	if s, _ := m.Load(); s.RefreshToken != "rt-0" || s.IDToken != id {
+		t.Fatalf("failed renewal changed the session: %+v", s)
+	}
+}
+
+// The time IDToken returns is how long a client may cache the credential: the renewal time
+// for a fresh or renewed token, a short recheck after a failed renewal.
+func TestIDTokenCacheUntil(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for _, tc := range []struct {
+		name      string
+		iat, exp  time.Time
+		refreshEr error
+		want      time.Time
+	}{
+		{"fresh: renewal time", now.Add(-10 * time.Minute), now.Add(50 * time.Minute), nil, now.Add(20 * time.Minute)},
+		{"renewed: the new token's renewal time", now.Add(-40 * time.Minute), now.Add(20 * time.Minute), nil, now.Add(30 * time.Minute)},
+		{"renewal failed: recheck in a minute", now.Add(-40 * time.Minute), now.Add(20 * time.Minute), errors.New("dial tcp: refused"), now.Add(StaleRecheck)},
+		{"renewal failed near expiry: the safety cutoff", now.Add(-59*time.Minute - 30*time.Second), now.Add(30 * time.Second), errors.New("timeout"), now.Add(30*time.Second - StaleGrace)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRefresher{now: now, current: "rt-0", err: tc.refreshEr}
+			fr.iat = true
+			m := newMgr(t, fr, now)
+			if err := m.Save(Session{IDToken: jwtIat(tc.iat, tc.exp), RefreshToken: "rt-0", IDExpiry: tc.exp}); err != nil {
+				t.Fatal(err)
+			}
+			_, until, err := m.IDToken(context.Background())
+			if err != nil || !until.Equal(tc.want) {
+				t.Fatalf("until %v err %v, want %v", until, err, tc.want)
 			}
 		})
 	}

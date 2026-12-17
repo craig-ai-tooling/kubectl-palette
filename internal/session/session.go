@@ -22,12 +22,17 @@ import (
 	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
 )
 
-// RefreshMargin is how long before expiry an ID token is renewed.
+// RefreshMargin is the latest an ID token is renewed: this long before it expires. A token
+// that carries an iat claim is renewed earlier, at half its life (see Session.RenewAt).
 const RefreshMargin = 60 * time.Second
 
 // StaleGrace is the safety margin kept when a cached ID token is used because the refresh
 // could not reach Palette.
 const StaleGrace = 10 * time.Second
+
+// StaleRecheck is how long a client may cache a token served after a failed renewal before
+// it asks again, so a long-running client retries the renewal while Palette is down.
+const StaleRecheck = 60 * time.Second
 
 // ErrNoSession means the user has to log in again.
 var ErrNoSession = errors.New("no valid session: run: kubectl palette login")
@@ -124,19 +129,38 @@ func (m *Manager) Delete() error {
 	return nil
 }
 
-func (s Session) fresh(now time.Time) bool {
-	return s.IDToken != "" && now.Add(RefreshMargin).Before(s.IDExpiry)
+// RenewAt is when the ID token is renewed. Renewal needs Palette, so it starts half way
+// through the token's life: if Palette is unreachable then, the cached token keeps kubectl
+// working for the other half instead of the last minute only. A token without an iat claim
+// is renewed RefreshMargin before it expires.
+func (s Session) RenewAt() time.Time {
+	last := s.IDExpiry.Add(-RefreshMargin)
+	iat, err := issuedAt(s.IDToken)
+	if err != nil || !iat.Before(s.IDExpiry) {
+		return last
+	}
+	if half := iat.Add(s.IDExpiry.Sub(iat) / 2); half.Before(last) {
+		return half
+	}
+	return last
 }
 
-// IDToken returns a valid ID token and its expiry. With a fresh cached token it makes no
-// network call and takes no lock.
+func (s Session) fresh(now time.Time) bool {
+	return s.IDToken != "" && now.Before(s.RenewAt())
+}
+
+// IDToken returns a valid ID token and the time until which a client may cache it: its
+// renewal time (RenewAt), not its expiry, so a long-running client that caches the exec
+// credential also comes back at half life. A token served after a failed renewal may be
+// cached for StaleRecheck at most. With a fresh cached token it makes no network call and
+// takes no lock.
 func (m *Manager) IDToken(ctx context.Context) (string, time.Time, error) {
 	s, err := m.Load()
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if s.fresh(m.now()) {
-		return s.IDToken, s.IDExpiry, nil
+		return s.IDToken, s.cacheUntil(m.now()), nil
 	}
 	cached := s
 	s, err = m.refresh(ctx, "")
@@ -145,11 +169,24 @@ func (m *Manager) IDToken(ctx context.Context) (string, time.Time, error) {
 		// working until it expires. A rejected session or an expired token is an error.
 		if !errors.Is(err, ErrSessionGone) && !errors.Is(err, ErrNoSession) &&
 			cached.IDToken != "" && m.now().Add(StaleGrace).Before(cached.IDExpiry) {
-			return cached.IDToken, cached.IDExpiry, nil
+			until := m.now().Add(StaleRecheck)
+			if last := cached.IDExpiry.Add(-StaleGrace); until.After(last) {
+				until = last
+			}
+			return cached.IDToken, until, nil
 		}
 		return "", time.Time{}, err
 	}
-	return s.IDToken, s.IDExpiry, nil
+	return s.IDToken, s.cacheUntil(m.now()), nil
+}
+
+// cacheUntil is RenewAt, or the expiry when RenewAt has already passed (a token issued with
+// less than RefreshMargin left).
+func (s Session) cacheUntil(now time.Time) time.Time {
+	if t := s.RenewAt(); t.After(now) {
+		return t
+	}
+	return s.IDExpiry
 }
 
 // APIToken returns the refresh token, which is the Palette API session. It does not call
@@ -226,13 +263,9 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string) (Session, er
 // Identity reads the email and groups claims of a JWT without verifying it. These are what
 // a cluster's API server uses as the user name and groups.
 func Identity(jwt string) (email string, groups []string, err error) {
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		return "", nil, errors.New("token is not a JWT")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	raw, err := claims(jwt)
 	if err != nil {
-		return "", nil, fmt.Errorf("decode token claims: %w", err)
+		return "", nil, err
 	}
 	var c struct {
 		Email  string   `json:"email"`
@@ -246,13 +279,9 @@ func Identity(jwt string) (email string, groups []string, err error) {
 
 // Expiry reads the exp claim of a JWT without verifying it.
 func Expiry(jwt string) (time.Time, error) {
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		return time.Time{}, errors.New("token is not a JWT")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	raw, err := claims(jwt)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("decode token claims: %w", err)
+		return time.Time{}, err
 	}
 	var c struct {
 		Exp float64 `json:"exp"`
@@ -261,4 +290,32 @@ func Expiry(jwt string) (time.Time, error) {
 		return time.Time{}, errors.New("token has no exp claim")
 	}
 	return time.Unix(int64(c.Exp), 0).UTC(), nil
+}
+
+// issuedAt reads the iat claim of a JWT without verifying it.
+func issuedAt(jwt string) (time.Time, error) {
+	raw, err := claims(jwt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var c struct {
+		Iat float64 `json:"iat"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil || c.Iat == 0 {
+		return time.Time{}, errors.New("token has no iat claim")
+	}
+	return time.Unix(int64(c.Iat), 0).UTC(), nil
+}
+
+// claims returns the decoded payload of a JWT.
+func claims(jwt string) ([]byte, error) {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		return nil, errors.New("token is not a JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return nil, fmt.Errorf("decode token claims: %w", err)
+	}
+	return raw, nil
 }
