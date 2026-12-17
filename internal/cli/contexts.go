@@ -85,7 +85,7 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 		a.warnf("could not add a context for %s: %v", c.Ref(), err)
 		return ""
 	}
-	rec, err := kubectx.Upsert(file, reg, a.ctxEntry(c), src, a.now())
+	rec, err := kubectx.Upsert(file, reg, a.ctxEntry(c), src, a.now(), a.kubeconfigOthers())
 	if err != nil {
 		a.warnf("could not add a context for %s: %v", c.Ref(), err)
 		return ""
@@ -95,6 +95,21 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 		a.noteKubeconfigEnv()
 	}
 	return rec.Context
+}
+
+// kubeconfigOthers lists the files of $KUBECONFIG whose names a new context must not take.
+// Terminal pins are left out: a clean pin defines no names, and `use` drops a pin that
+// holds other entries from the list it hands back.
+func (a *App) kubeconfigOthers() []string {
+	pins := a.terminalDir()
+	var out []string
+	for _, p := range filepath.SplitList(a.getenv("KUBECONFIG")) {
+		if p == "" || filepath.Dir(absOr(p)) == pins {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // noteKubeconfigEnv prints one note when a context was added to a file the shell's
@@ -265,7 +280,7 @@ func (a *App) recordContexts(files []clusterFile) (ctxOutcome, error) {
 			owners = append(owners, f)
 		}
 	}
-	res, err := kubectx.UpsertAll(file, reg, items, a.now())
+	res, err := kubectx.UpsertAll(file, reg, items, a.now(), a.kubeconfigOthers())
 	if err != nil {
 		return out, err
 	}

@@ -13,7 +13,7 @@ import (
 
 func (e env) upE(entry Entry, source []byte) (Record, error) {
 	e.t.Helper()
-	return Upsert(e.kc, e.reg, entry, source, t0)
+	return Upsert(e.kc, e.reg, entry, source, t0, nil)
 }
 
 func TestIssuerIDGrammarAndBinding(t *testing.T) {
@@ -183,7 +183,7 @@ func TestRemoveDetailed(t *testing.T) {
 func TestRecordsAreBoundToTheirFile(t *testing.T) {
 	e := newEnv(t)
 	other := filepath.Join(filepath.Dir(e.kc), "other-config")
-	a, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "web", UID: "u1"}, plain("https://a.example.test"), t0)
+	a, err := Upsert(e.kc, e.reg, Entry{Project: "p", Cluster: "web", UID: "u1"}, plain("https://a.example.test"), t0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestRecordsAreBoundToTheirFile(t *testing.T) {
 	if err := os.WriteFile(other, []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: web\n  cluster: {server: \"https://mine.example.test\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	b, err := Upsert(other, e.reg, Entry{Project: "p", Cluster: "web", UID: "u1"}, plain("https://b.example.test"), t0)
+	b, err := Upsert(other, e.reg, Entry{Project: "p", Cluster: "web", UID: "u1"}, plain("https://b.example.test"), t0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

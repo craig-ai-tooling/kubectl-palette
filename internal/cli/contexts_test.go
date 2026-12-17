@@ -856,3 +856,41 @@ func TestShellInitPowershell(t *testing.T) {
 		t.Errorf("fish: exit %d, %s", code, e)
 	}
 }
+
+// Issue #15: a context name defined in another file of $KUBECONFIG is taken, because kubectl
+// keeps the first file's entry. Terminal pins do not count.
+func TestUseSkipsNamesInKubeconfigList(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		inPin bool
+		want  string
+	}{
+		{"name in another listed file", false, "Default/alpha"},
+		{"name in a terminal pin", true, "alpha"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ctxHarness(t)
+			dir := t.TempDir()
+			if tc.inPin {
+				dir = filepath.Join(h.a.Paths.Root().Home, TerminalsDir)
+			}
+			other := filepath.Join(dir, "100-0123456789abcdef.yaml")
+			cfg := api.NewConfig()
+			cfg.Clusters["x"] = &api.Cluster{Server: "https://x.example"}
+			cfg.AuthInfos["x"] = &api.AuthInfo{Token: "t"}
+			cfg.Contexts["alpha"] = &api.Context{Cluster: "x", AuthInfo: "x"}
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := clientcmd.WriteToFile(*cfg, other); err != nil {
+				t.Fatal(err)
+			}
+			h.env["KUBECONFIG"] = other + string(filepath.ListSeparator) + ctxFileOf(t, h)
+			h.mustRunOut(t, "use", "alpha", "--print-env")
+			recs := h.records(t)
+			if len(recs) != 1 || recs[0].Context != tc.want {
+				t.Fatalf("records %+v, want context %q", recs, tc.want)
+			}
+		})
+	}
+}
