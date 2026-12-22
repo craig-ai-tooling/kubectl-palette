@@ -261,13 +261,18 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 // printable replaces control and invisible formatting characters. Names are shown in the
 // picker and in messages, where an escape sequence would reach the terminal, and completion
 // prints one name per line. Calls to Palette use the uid, so the real name is not needed.
+// The code point stays readable, and two different names never become the same one: files and
+// contexts are kept by name, so that would point one cluster's context at the other.
 func printable(name string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return unicode.ReplacementChar
+	var b strings.Builder
+	for _, r := range name {
+		if r == unicode.ReplacementChar || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			fmt.Fprintf(&b, "%c%06X", unicode.ReplacementChar, r)
+			continue
 		}
-		return r
-	}, name)
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func deleted(m palette.ClusterMeta) bool {
@@ -371,6 +376,9 @@ func (e *AmbiguousError) Error() string {
 // Resolve finds a cluster by name. Order: exact project/cluster, exact name, unique name
 // prefix. Several matches at one step are an error naming project/cluster forms.
 func (i *Index) Resolve(q string) (Cluster, error) {
+	if !strings.ContainsRune(q, unicode.ReplacementChar) {
+		q = printable(q) // the name as Palette has it finds the cluster too
+	}
 	steps := []func(Cluster) bool{
 		func(c Cluster) bool { return c.Ref() == q },
 		func(c Cluster) bool { return c.Name == q },

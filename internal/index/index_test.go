@@ -93,9 +93,38 @@ func TestBuildReplacesControlCharactersInNames(t *testing.T) {
 	for _, c := range i.Clusters {
 		got[c.UID] = c.Ref()
 	}
-	want := map[string]string{"u1": "x\ufffdy/a\ufffd[2J\ufffdb\ufffdc", "u2": "My Project/Größe 1"}
+	want := map[string]string{"u1": "x\ufffd00000Dy/a\ufffd00001B[2J\ufffd00000Ab\ufffd00202Ec", "u2": "My Project/Größe 1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// Files and contexts are kept by name, so two clusters whose names differ only in a replaced
+// character must stay two, and each is still found by the name Palette has for it.
+func TestReplacedCharactersKeepNamesApart(t *testing.T) {
+	names := []string{"web\u200d", "web\u200c", "web\ufffd", "web\ufffd00200D", "web"}
+	var metas []palette.ClusterMeta
+	for _, n := range names {
+		metas = append(metas, meta(n, n, "p1", "", nil, ""))
+	}
+	i, err := Build(context.Background(), fakeSrc{metas: metas, projects: []palette.Project{{UID: "p1", Name: "p"}}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]string{}
+	for _, c := range i.Clusters {
+		if other, dup := refs[c.Ref()]; dup {
+			t.Fatalf("%q and %q are both shown as %q", other, c.UID, c.Ref())
+		}
+		refs[c.Ref()] = c.UID
+		if got, err := i.Resolve(c.Ref()); err != nil || got.UID != c.UID {
+			t.Fatalf("shown name %q resolved to %q, %v", c.Ref(), got.UID, err)
+		}
+	}
+	for _, n := range []string{"web\u200d", "web\u200c", "web"} {
+		if got, err := i.Resolve(n); err != nil || got.UID != n {
+			t.Fatalf("Palette's name %q resolved to %q, %v", n, got.UID, err)
+		}
 	}
 }
 
