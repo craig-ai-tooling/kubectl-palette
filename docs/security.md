@@ -183,6 +183,12 @@ building file paths.
 
 - Reject names that are empty, `.`, `..` or `.admin`, or that contain `/`, `\` or a NUL byte.
 - After joining, confirm the result is still inside the base directory.
+- The index replaces control and invisible formatting characters in names, so an escape
+  sequence never reaches the terminal and completion stays one name per line.
+- Tab completion leaves out a name with a character a shell acts on (`$`, `;`, a quote):
+  a completion script can insert a candidate unquoted. The PowerShell completer quotes, so it
+  offers every name. The line the shell hook evals is always quoted.
+- An OIDC kubeconfig with no readable issuer is refused, like one for another issuer.
 
 ```go
 func safeJoin(base, name string) (string, error) {

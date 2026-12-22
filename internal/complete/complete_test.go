@@ -17,6 +17,15 @@ func sample() *index.Index {
 	}}
 }
 
+func TestShellPlain(t *testing.T) {
+	in := []string{"web", "Team-B/web", "My Project/web", "größe", "a.b_c:d@e", "x;reboot", "$(id)", "`id`", "a|b", "a&b",
+		"it's", `a"b`, `a\b`, "a\nb", "a>b", "*", "~root", "!x", "#x", "{a,b}"}
+	want := []string{"web", "Team-B/web", "My Project/web", "größe", "a.b_c:d@e"}
+	if got := ShellPlain(in); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestComplete(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -184,7 +184,7 @@ kubectl palette use payments-prod            # or project/cluster when names col
 kubectl palette use                          # fuzzy picker over project/cluster (--no-fuzzy: numbered list)
 kubectl get pods
 kubectl palette use payments-prod --admin    # only if you hold the admin download permission
-kubectl palette exec payments-prod -- get pods
+kubectl palette exec payments-prod -- get pods    # a unique prefix works too; exec then prints the full name
 kubectl palette current
 kubectl palette whoami                       # which Palette user this tenant is logged in as
 kubectl palette sync                         # rebuild the cluster index now
