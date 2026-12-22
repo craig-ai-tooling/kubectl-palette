@@ -323,16 +323,27 @@ func TestIssuerErrorIsQuotedAndExplained(t *testing.T) {
 	}
 }
 
-// Codes and tokens never go to a plain http endpoint, whatever discovery says.
+// Codes and tokens never go to a plain http endpoint, and the keys that verify a token never
+// come from one, whatever discovery says.
 func TestDiscoverRefusesPlainHTTPEndpoints(t *testing.T) {
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/auth",
-			"token_endpoint": "http://palette.example.com/token", "jwks_uri": srv.URL + "/jwks"})
-	}))
-	t.Cleanup(srv.Close)
-	if _, _, err := Discover(context.Background(), srv.URL, nil); err == nil || !strings.Contains(err.Error(), "token endpoint") || !strings.Contains(err.Error(), "https") {
-		t.Fatalf("err = %v", err)
+	for _, tc := range []struct{ key, want string }{
+		{"authorization_endpoint", "authorization endpoint"},
+		{"token_endpoint", "token endpoint"},
+		{"jwks_uri", "signing keys URL"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				doc := map[string]any{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/auth",
+					"token_endpoint": srv.URL + "/token", "jwks_uri": srv.URL + "/jwks"}
+				doc[tc.key] = "http://palette.example.com/x"
+				json.NewEncoder(w).Encode(doc)
+			}))
+			t.Cleanup(srv.Close)
+			if _, _, err := Discover(context.Background(), srv.URL, nil); err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "https") {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }
 

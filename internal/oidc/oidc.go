@@ -91,12 +91,16 @@ func Discover(ctx context.Context, issuer string, hc *http.Client) (*gooidc.Prov
 	}
 	var claims struct {
 		Methods []string `json:"code_challenge_methods_supported"`
+		JWKS    string   `json:"jwks_uri"`
 	}
 	_ = p.Claims(&claims)
 	ep := p.Endpoint()
 	e := Endpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL}
-	// The login code, the client secret and every refresh token go to these two.
-	for _, u := range []struct{ what, url string }{{"authorization endpoint", e.AuthURL}, {"token endpoint", e.TokenURL}} {
+	// The login code, the client secret and every refresh token go to the first two. The keys
+	// that prove who an ID token is from come from the third.
+	for _, u := range []struct{ what, url string }{
+		{"authorization endpoint", e.AuthURL}, {"token endpoint", e.TokenURL}, {"signing keys URL", claims.JWKS},
+	} {
 		if err := palette.CheckHTTPS(u.what, u.url); err != nil {
 			return nil, Endpoints{}, fmt.Errorf("discover %s: %w", issuer, err)
 		}
