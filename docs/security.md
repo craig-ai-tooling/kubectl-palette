@@ -167,6 +167,15 @@ from any of them.
   `login --ca-file <pem>`. The absolute path is saved in the entry's config. Every request
   for that entry (resolution, login, refresh, API) trusts that file in addition to the
   system roots.
+- The issuer, the API URL and the endpoints discovery returns must be https. Plain http is
+  accepted for loopback hosts only, which tests use.
+
+### 5a. The login listener
+- It listens on `127.0.0.1` and, where the machine has IPv6, on `[::1]`. The redirect goes to
+  `localhost`, which a browser may try as either. A port another program holds on one of the
+  two is not used, so that program cannot receive the login code.
+- A reply whose `state` is not this login's is refused and the login keeps waiting. A page
+  that calls the port cannot end the login.
 
 ### 6. API names are untrusted input
 Cluster and project names come from the Palette API. Treat them as untrusted when

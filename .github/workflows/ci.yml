@@ -13,6 +13,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Every job names a GitHub-hosted runner. This repo is public, so a pull request from a fork
+# runs its own code here; that must never land on a machine of ours. See
+# docs/github-automation.md section 2.
 jobs:
   # ---------------------------------------------------------------------------
   # Guardrails run on day one, before the project has picked a stack. They verify
@@ -21,7 +24,7 @@ jobs:
   # ---------------------------------------------------------------------------
   guardrails:
     name: Template guardrails
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -109,7 +112,7 @@ jobs:
   # ---------------------------------------------------------------------------
   project:
     name: Build / test / lint
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     needs: guardrails
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,3 +141,26 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+  # File locks, atomic replaces and paths differ on Windows, and people use the plugin there.
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    needs: guardrails
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          check-latest: true
+
+      - name: Build and vet
+        run: go build ./... && go vet ./...
+
+      # Skipped: tests that assert Unix mode bits or "/" paths, make a directory read-only,
+      # link the completer, or run the bash and zsh hook with stub scripts.
+      - name: Test
+        shell: bash
+        run: |
+          go test ./... -skip '^(TestUseAdminAddsContextWithNoCredential|TestAdminContextWithRealKubectl|TestUseColdThenWarm|TestAdminGate|TestCompletionInstall.*|TestUsePinsTerminalToRecordedContext|TestLogoutReportsWhatItCouldNotRemove|TestClusterFile|TestForTenantLayout|TestContextFileResolution|TestAddKubeconfig|TestHook.*)$'

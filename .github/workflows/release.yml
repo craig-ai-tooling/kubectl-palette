@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     name: goreleaser
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Environment variables that move the state directories, for tests and live checks.
@@ -392,7 +394,7 @@ func WriteFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := ReplaceFile(tmp, path); err != nil {
 		cleanup()
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
@@ -401,6 +403,24 @@ func WriteFileAtomic(path string, data []byte) error {
 		d.Close()
 	}
 	return nil
+}
+
+// ReplaceFile renames tmp over path. Windows refuses that while another process has path
+// open, even to read it, so there it is tried again for a moment: a session that cannot be
+// saved is lost, because its refresh token is already spent.
+func ReplaceFile(tmp, path string) error {
+	err := os.Rename(tmp, path)
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	for wait := 5 * time.Millisecond; err != nil && wait < time.Second; wait *= 2 {
+		if errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		time.Sleep(wait)
+		err = os.Rename(tmp, path)
+	}
+	return err
 }
 
 // RemoveEntry deletes everything a named entry owns: its state directory and its cluster

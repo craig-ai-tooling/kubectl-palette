@@ -1034,7 +1034,8 @@ func (a *App) current() error {
 		mode = "admin"
 		dir = filepath.Dir(filepath.Clean(dir)) + string(filepath.Separator)
 	}
-	fmt.Fprintf(a.Stdout, "%s%s%s (%s)\n", prefix, dir, name, mode)
+	// project/cluster on Windows too: that is the form every command takes.
+	fmt.Fprintf(a.Stdout, "%s%s%s (%s)\n", prefix, filepath.ToSlash(dir), name, mode)
 	return nil
 }
 

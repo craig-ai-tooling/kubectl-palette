@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
 
+	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/session"
 )
 
@@ -124,14 +125,14 @@ func writeAtomic(path string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := config.ReplaceFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
 }
 
-// process-wide guard: flock does not serialize on Windows in this repo.
+// procMu keeps goroutines of one process from queueing on the file lock.
 var procMu sync.Mutex
 
 func normTenant(t string) string {
