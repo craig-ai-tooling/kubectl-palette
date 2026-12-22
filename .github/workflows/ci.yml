@@ -13,6 +13,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Every job names a GitHub-hosted runner. This repo is public, so a pull request from a fork
+# runs its own code here; that must never land on a machine of ours. See
+# docs/github-automation.md section 2.
 jobs:
   # ---------------------------------------------------------------------------
   # Guardrails run on day one, before the project has picked a stack. They verify
@@ -21,7 +24,7 @@ jobs:
   # ---------------------------------------------------------------------------
   guardrails:
     name: Template guardrails
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -109,7 +112,7 @@ jobs:
   # ---------------------------------------------------------------------------
   project:
     name: Build / test / lint
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     needs: guardrails
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
