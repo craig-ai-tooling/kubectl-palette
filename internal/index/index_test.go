@@ -79,6 +79,26 @@ func TestBuildFiltersDeletedAndMapsProjects(t *testing.T) {
 	}
 }
 
+// Names are printed in the picker, in messages and one per line for completion. A control or
+// formatting character in one must not reach the terminal or start a new line.
+func TestBuildReplacesControlCharactersInNames(t *testing.T) {
+	i, err := Build(context.Background(), fakeSrc{
+		metas:    []palette.ClusterMeta{meta("a\x1b[2J\nb\u202ec", "u1", "p1", "", nil, ""), meta("Größe 1", "u2", "p2", "", nil, "")},
+		projects: []palette.Project{{UID: "p1", Name: "x\ry"}, {UID: "p2", Name: "My Project"}},
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range i.Clusters {
+		got[c.UID] = c.Ref()
+	}
+	want := map[string]string{"u1": "x\ufffdy/a\ufffd[2J\ufffdb\ufffdc", "u2": "My Project/Größe 1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestBuildProjectsFailureFallsBackToUID(t *testing.T) {
 	i, err := Build(context.Background(), fakeSrc{
 		metas: []palette.ClusterMeta{meta("a", "u", "p1", "", nil, "")}, perr: errors.New("boom"),
