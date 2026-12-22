@@ -114,7 +114,7 @@ kubectl palette login --from-kubeconfig ~/Downloads/some-cluster.yaml
 ```
 
 A private CA: add `--ca-file ca.pem`. It is saved with the tenant and trusted next to the
-system roots. TLS verification is never turned off.
+system roots. TLS verification is never turned off, and a plain `http` Palette is refused.
 
 Several tenants stay logged in at once, on one server or several. Each login saves its own
 entry, named after the org (or `--name`), and makes it active.
