@@ -1,6 +1,6 @@
 name: Claude — issue to PR
 
-# Lane 3: label an issue `claude-fix`, a self-hosted runner picks it up, works
+# Lane 3: label an issue `claude-fix`, a GitHub-hosted runner picks it up, works
 # under the SAME hooks and constitution as a human, and opens a reviewable PR.
 #
 # It never pushes to main. The output is always a PR.
@@ -22,12 +22,16 @@ permissions:
 
 jobs:
   claude-fix:
-    # Only the trigger label. Every other label is ignored.
-    if: github.event.label.name == 'claude-fix'
+    # Only the trigger label, and only for an issue written by someone who can already
+    # write here: the issue text is the agent's prompt, and anyone can open an issue in a
+    # public repo. For a report from outside, open an issue in your own words and label
+    # that one. The last test covers an owner whose membership in the org is not public.
+    if: >-
+      github.event.label.name == 'claude-fix' &&
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+       github.event.issue.user.login == github.event.sender.login)
 
-    # SELF-HOSTED, as specified. Swap to `ubuntu-latest` to use GitHub-hosted
-    # runners instead (free for public repos).
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
 
     timeout-minutes: 30
 
@@ -39,7 +43,7 @@ jobs:
 
       - name: Run Claude Code against the issue
         id: claude
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           # Subscription auth (Claude Pro/Max) — no API billing.
           # Generate on the runner (or any machine you are signed in on) with:
@@ -99,11 +103,15 @@ jobs:
 
       - name: Summarize
         if: always()
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+          BRANCH: ${{ steps.claude.outputs.branch_name || 'none created' }}
+          RESULT: ${{ job.status }}
         run: |
           {
             echo "### Claude issue automation"
             echo ""
-            echo "- Issue: #${{ github.event.issue.number }}"
-            echo "- Branch: ${{ steps.claude.outputs.branch_name || 'none created' }}"
-            echo "- Result: ${{ job.status }}"
+            echo "- Issue: #${ISSUE}"
+            echo "- Branch: ${BRANCH}"
+            echo "- Result: ${RESULT}"
           } >> "$GITHUB_STEP_SUMMARY"

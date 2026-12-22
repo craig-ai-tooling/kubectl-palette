@@ -4,9 +4,9 @@ A kubectl plugin for Spectro Cloud Palette. Log in once in a browser, name a clu
 and plain `kubectl` in that terminal runs against it. Every cluster you reach also becomes
 a context in your kubeconfig, so `kubectl --context <name>` works in any terminal.
 
-Status: prototype. The commands are `login`, `token`, `sync`, `use` (with `--admin` and a
-fuzzy picker), `exec`, `contexts`, `current`, `logout`, `shell-init`, and tab completion of
-cluster names. Releases are built by goreleaser and install through krew. See
+Status: prototype. The commands are `login`, `tenants`, `tenant`, `use` (with `--admin` and a
+fuzzy picker), `exec`, `contexts`, `current`, `whoami`, `sync`, `logout`, `shell-init` and
+`completion`. `token` and `admin-credential` are what the kubeconfigs run. Releases are built by goreleaser and install through krew. See
 [`docs/design.md`](docs/design.md) for the design, what was checked against a live tenant
 and what was not.
 
@@ -114,7 +114,7 @@ kubectl palette login --from-kubeconfig ~/Downloads/some-cluster.yaml
 ```
 
 A private CA: add `--ca-file ca.pem`. It is saved with the tenant and trusted next to the
-system roots. TLS verification is never turned off.
+system roots. TLS verification is never turned off, and a plain `http` Palette is refused.
 
 Several tenants stay logged in at once, on one server or several. Each login saves its own
 entry, named after the org (or `--name`), and makes it active.
@@ -136,6 +136,7 @@ Install the shell hook once (zsh or bash). Without it, `use` opens a subshell.
 
 ```
 eval "$(kubectl-palette shell-init zsh)"     # put this in ~/.zshrc
+eval "$(kubectl-palette shell-init bash)"    # or this in ~/.bashrc
 ```
 
 PowerShell (Windows): add this line to `$PROFILE`. It installs the hook and tab completion
@@ -184,7 +185,7 @@ kubectl palette use payments-prod            # or project/cluster when names col
 kubectl palette use                          # fuzzy picker over project/cluster (--no-fuzzy: numbered list)
 kubectl get pods
 kubectl palette use payments-prod --admin    # only if you hold the admin download permission
-kubectl palette exec payments-prod -- get pods
+kubectl palette exec payments-prod -- get pods    # a unique prefix works too; exec then prints the full name
 kubectl palette current
 kubectl palette whoami                       # which Palette user this tenant is logged in as
 kubectl palette sync                         # rebuild the cluster index now
@@ -205,8 +206,8 @@ yourself.
 What is written, per cluster: one cluster entry and one context, both named after the
 cluster (`cluster`, then `project/cluster`, then `<tenant>/project/cluster` when a name is
 taken). One user entry per tenant entry runs `kubectl-palette token`, with `--tenant <name>`
-for a named tenant. No token, client secret or certificate is written. Admin credentials
-are never written there: `use --admin` and `exec --admin` add no context. The plugin
+for a named tenant. No token, client secret or certificate is written. Admin contexts go in
+a file of their own (see "Admin contexts"), never in this one. The plugin
 records what it created in `~/.config/kubectl-palette/contexts.json`, never touches an entry
 that is not in that list, and never changes `current-context`.
 
@@ -247,10 +248,27 @@ terminal's file and only that terminal sees it. The next `use` leaves that file 
 starts a new one and names what stayed behind. Run those tools after
 `kubectl palette use --unset` to put them in your kubeconfig.
 
-With `--admin`, `--no-context` or contexts turned off, `use` points `KUBECONFIG` at the
-cluster's own file instead, as before. The per-terminal files hold no credentials of their
+With `--no-context` or contexts turned off, `use` points `KUBECONFIG` at the cluster's own
+file instead, as before. The per-terminal files hold no credentials of their
 own and are not deleted automatically: kubectl skips a missing file without a word, so
 deleting the file of an open terminal would move it to your global context.
+
+### Admin contexts
+
+`kubectl palette use <cluster> --admin` downloads the cluster's admin kubeconfig, if you hold
+the permission, and adds a context named `<cluster>-admin` to
+`~/.config/kubectl-palette/admin-contexts.yaml`. That file holds no certificate or key: each
+context runs `kubectl-palette admin-credential`, which hands out the downloaded credential
+only while the login is the same and the index shows the permission. The terminal is pinned to
+the context, as with a normal `use`.
+
+New terminals with the shell hook list the file in `KUBECONFIG`, so
+`kubectl --context <cluster>-admin` is cluster admin from any of them. The hook adds it only
+when the file exists. `contexts list`, `contexts remove` and `contexts prune` cover these
+contexts too. Removing one deletes the downloaded admin kubeconfig, and `logout` removes them
+all, also with `--keep-contexts`. `exec --admin` adds no context.
+
+### Removing contexts
 
 `logout` removes the tenant's contexts. `logout --keep-contexts` leaves them and
 `logout --all` removes every one for the current context file, also when no tenant is saved.
@@ -289,8 +307,8 @@ kubectl call or `use` opens the browser login by itself, waits up to 2 minutes, 
 carries on. One login renews every terminal and context; nothing else changes. It opens a
 browser only when kubectl's stderr is a terminal and a browser can be opened (not over ssh,
 not on Linux without a display), and never after a `logout`. Turn it off with
-`KUBECTL_PALETTE_NO_AUTO_LOGIN=1`. Otherwise the call fails with
-`Palette session expired: run: kubectl palette login`.
+`KUBECTL_PALETTE_NO_AUTO_LOGIN=1`. Otherwise the call fails with `Palette session expired` and
+the login command to run.
 
 ## No browser
 

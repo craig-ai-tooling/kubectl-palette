@@ -6,13 +6,13 @@
 
 **Status**: Implemented, not checked against a live cluster
 
-**Input**: User description: "customers like Loves only have admin kubeconfigs today. I really want to make sure that keeps the context alive. I want option two." Option two: admin clusters become contexts in a separate admin-only file that every shell with the hook lists.
+**Input**: User description: "some customers only have admin kubeconfigs today. I really want to make sure that keeps the context alive. I want option two." Option two: admin clusters become contexts in a separate admin-only file that every shell with the hook lists.
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Reach an admin cluster from any terminal (Priority: P1)
 
-An admin runs `use store-0589 --admin` once. From then on any terminal, and k9s or an IDE started from one, can name that cluster.
+An admin runs `use site-a --admin` once. From then on any terminal, and k9s or an IDE started from one, can name that cluster.
 
 **Why this priority**: tenants with only admin kubeconfigs get nothing from contexts today.
 

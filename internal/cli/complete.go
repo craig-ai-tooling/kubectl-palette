@@ -28,7 +28,10 @@ func IsCompleterName(argv0 string) bool {
 // complete prints candidates for kubectl's plugin completion protocol: one per line,
 // then ":<directive>". It reads only the index file. Errors are swallowed on purpose:
 // a completion failure must never print into the user's command line.
-func (a *App) complete(words []string) {
+//
+// quoted says that the caller puts quotes around a candidate that needs them, as the
+// PowerShell completer does. Without it such a candidate is left out.
+func (a *App) complete(words []string, quoted bool) {
 	root := a.Paths.Root()
 	// The cluster names come from the entry the command line selects: its --tenant, else
 	// the usual selection. Any failure leaves the index empty.
@@ -66,6 +69,9 @@ func (a *App) complete(words []string) {
 		}
 	}
 	out := complete.CompleteAll(idx, root.Entries(), ctxNames, words)
+	if !quoted {
+		out = complete.ShellPlain(out)
+	}
 	var b strings.Builder
 	for _, s := range out {
 		b.WriteString(s)

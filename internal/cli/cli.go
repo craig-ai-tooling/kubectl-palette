@@ -158,11 +158,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "completion":
 		err = a.completion(rest)
 	case "__complete":
-		a.complete(rest)
+		a.complete(rest, false)
 	case "__complete_env":
 		// The PowerShell completer: the words come in a variable, not as arguments.
 		if words, ok := compWords(a.Getenv(EnvCompWords)); ok {
-			a.complete(words)
+			a.complete(words, true)
 		}
 	case "help", "-h", "--help":
 		fmt.Fprint(a.Stdout, usage)
@@ -667,6 +667,10 @@ func (a *App) fetchOIDC(ctx context.Context, cl *palette.Client, c index.Cluster
 		return nil, err
 	}
 	o, perr := kubeconfig.ParseOIDC(raw)
+	if perr != nil && !errors.Is(perr, kubeconfig.ErrNotOIDC) {
+		// Without a readable issuer nothing says that the cluster trusts this login.
+		return nil, fmt.Errorf("read kubeconfig for %s: %w", c.Ref(), perr)
+	}
 	// The token this plugin hands out comes from the Palette login. A cluster that trusts
 	// another identity provider would reject it, so never point such a cluster at it.
 	if perr == nil && !sameIssuer(o.Issuer, cfg.Issuer) {
@@ -970,6 +974,11 @@ func (a *App) execCmd(ctx context.Context, args []string) int {
 		if err != nil {
 			return 0, err
 		}
+		if q := pos[0]; q != c.Name && q != c.Ref() {
+			// A prefix picks the one cluster it fits. When the cluster that was meant is gone,
+			// that is another cluster, and nothing else here would say so.
+			fmt.Fprintf(a.Stderr, "note: no cluster is named %q, using %s%s\n", q, a.entryPrefix(), c.Ref())
+		}
 		path, fetched, err := a.ensureKubeconfig(ctx, c, *admin, *refresh)
 		if err != nil {
 			return 0, err
@@ -1025,7 +1034,8 @@ func (a *App) current() error {
 		mode = "admin"
 		dir = filepath.Dir(filepath.Clean(dir)) + string(filepath.Separator)
 	}
-	fmt.Fprintf(a.Stdout, "%s%s%s (%s)\n", prefix, dir, name, mode)
+	// project/cluster on Windows too: that is the form every command takes.
+	fmt.Fprintf(a.Stdout, "%s%s%s (%s)\n", prefix, filepath.ToSlash(dir), name, mode)
 	return nil
 }
 
