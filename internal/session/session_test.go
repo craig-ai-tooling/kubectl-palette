@@ -372,8 +372,8 @@ func TestRenewAtHalfLife(t *testing.T) {
 	}
 }
 
-// Palette unreachable at the early renewal: the cached token is still served, and the next
-// call tries again.
+// Palette unreachable at the early renewal: the cached token is still served. The next calls
+// do not try again until StaleRecheck has passed.
 func TestEarlyRenewalNetworkErrorKeepsCachedToken(t *testing.T) {
 	now := time.Now()
 	fr := &fakeRefresher{now: now, current: "rt-0", err: errors.New("dial tcp: connection refused")}
@@ -382,15 +382,98 @@ func TestEarlyRenewalNetworkErrorKeepsCachedToken(t *testing.T) {
 	if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 2; i++ {
+	for i, tc := range []struct {
+		after time.Duration
+		calls int32
+	}{{0, 1}, {time.Second, 1}, {StaleRecheck - time.Second, 1}, {StaleRecheck + time.Second, 2}} {
+		m.Now = func() time.Time { return now.Add(tc.after) }
 		got, _, err := m.IDToken(context.Background())
-		if err != nil || got != id || fr.calls.Load() != int32(i) {
-			t.Fatalf("call %d: got %q err %v calls %d", i, got, err, fr.calls.Load())
+		if err != nil || got != id || fr.calls.Load() != tc.calls {
+			t.Fatalf("call %d: got %q err %v calls %d, want %d", i, got, err, fr.calls.Load(), tc.calls)
 		}
 	}
 	if s, _ := m.Load(); s.RefreshToken != "rt-0" || s.IDToken != id {
 		t.Fatalf("failed renewal changed the session: %+v", s)
 	}
+}
+
+// A rejected session does not fail a call whose token is still good. It fails in the last
+// minute, when there is nothing left to serve.
+func TestEarlyRenewalRejectedKeepsCachedToken(t *testing.T) {
+	now := time.Now()
+	fr := &fakeRefresher{now: now, current: "other"}
+	m := newMgr(t, fr, now)
+	id := jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute))
+	if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := m.IDToken(context.Background()); err != nil || got != id {
+		t.Fatalf("got %q err %v", got, err)
+	}
+	m.Now = func() time.Time { return now.Add(19*time.Minute + 30*time.Second) }
+	if _, _, err := m.IDToken(context.Background()); !errors.Is(err, ErrSessionGone) {
+		t.Fatalf("last minute: err %v, want ErrSessionGone", err)
+	}
+}
+
+// Another process is renewing: a call with a good token does not wait for it.
+func TestEarlyRenewalDoesNotWaitForTheLock(t *testing.T) {
+	now := time.Now()
+	fr := &fakeRefresher{now: now, current: "rt-0"}
+	m := newMgr(t, fr, now)
+	id := jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute))
+	if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	lk, err := LockFile(m.LockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		got, _, err := m.IDToken(context.Background())
+		if err == nil && got != id {
+			err = fmt.Errorf("got %q", got)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waited for the lock although the token is good")
+	}
+	if fr.calls.Load() != 0 {
+		t.Fatal("renewed without the lock")
+	}
+}
+
+// The early request gets a deadline, so an unreachable Palette cannot hold up kubectl.
+func TestEarlyRenewalIsBounded(t *testing.T) {
+	now := time.Now()
+	r := &deadlineRefresher{}
+	m := newMgr(t, r, now)
+	if err := m.Save(Session{IDToken: jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute)), RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.IDToken(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.left <= 0 || r.left > EarlyRenewTimeout {
+		t.Fatalf("deadline in %v, want at most %v", r.left, EarlyRenewTimeout)
+	}
+}
+
+type deadlineRefresher struct{ left time.Duration }
+
+func (d *deadlineRefresher) Refresh(ctx context.Context, _ string) (string, string, error) {
+	if t, ok := ctx.Deadline(); ok {
+		d.left = time.Until(t)
+	}
+	return "", "", errors.New("unreachable")
 }
 
 // The time IDToken returns is how long a client may cache the credential: the renewal time
