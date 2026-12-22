@@ -29,9 +29,6 @@ const RefreshMargin = 60 * time.Second
 // could not reach Palette.
 const StaleGrace = 10 * time.Second
 
-// interruptGrace is how long a refresh that has started may run on after Ctrl-C.
-const interruptGrace = 5 * time.Second
-
 // ErrNoSession means the user has to log in again.
 var ErrNoSession = errors.New("no valid session: run: kubectl palette login")
 
@@ -230,6 +227,9 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string) (Session, er
 	}
 	return ns, nil
 }
+
+// interruptGrace is how long a refresh that has started may run on after Ctrl-C.
+const interruptGrace = 5 * time.Second
 
 // shielded returns a context that outlives ctx by grace. Palette spends the refresh token
 // when the request arrives, so dropping the reply on Ctrl-C (kubectl and this process get the
