@@ -35,7 +35,7 @@ func lockFile(path string, try bool) (*Lock, error) {
 	if err := os.MkdirAll(dirOf(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openShared(path)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +53,23 @@ func lockFile(path string, try bool) (*Lock, error) {
 		return nil, &os.PathError{Op: "lock", Path: path, Err: errno}
 	}
 	return &Lock{f: f}, nil
+}
+
+// openShared opens or creates path so that it can still be deleted while it is open, as on
+// Unix. os.OpenFile does not allow that, and a logout would then fail on the lock file of a
+// login that is waiting for its browser.
+func openShared(path string) (*os.File, error) {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
+		nil, syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	if h == syscall.InvalidHandle {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
 }
 
 // Unlock releases the lock.
