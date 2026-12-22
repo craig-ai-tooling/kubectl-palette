@@ -91,6 +91,13 @@ func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 	case "500":
 		http.Error(w, "boom", 500)
 		return
+	case "429":
+		http.Error(w, "boom", 429)
+		return
+	case "busy":
+		w.WriteHeader(400)
+		fmt.Fprint(w, `{"error":"temporarily_unavailable"}`)
+		return
 	}
 	user, pass, basic := r.BasicAuth()
 	id, sec := r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
@@ -241,7 +248,9 @@ func TestRefresh(t *testing.T) {
 		{"rotates", "", "rt-0", nil, ""},
 		{"200 with error body", "200error", "rt-0", session.ErrSessionGone, "session not found"},
 		{"rejected token", "", "stale", session.ErrSessionGone, "invalid_grant"},
-		{"server error is transient", "500", "rt-0", nil, "500"},
+		{"server error is transient", "500", "rt-0", nil, "HTTP 500"},
+		{"rate limit is transient", "429", "rt-0", nil, "HTTP 429"},
+		{"busy issuer is transient", "busy", "rt-0", nil, "temporarily_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newIssuer(t)
@@ -255,8 +264,11 @@ func TestRefresh(t *testing.T) {
 					t.Fatalf("err = %v", err)
 				}
 			case tc.wantMsg != "":
-				if err == nil || errors.Is(err, session.ErrSessionGone) {
-					t.Fatalf("5xx must stay transient, got %v", err)
+				if err == nil || errors.Is(err, session.ErrSessionGone) || !strings.Contains(err.Error(), tc.wantMsg) {
+					t.Fatalf("must stay transient and say %q, got %v", tc.wantMsg, err)
+				}
+				if strings.Contains(err.Error(), "boom") {
+					t.Fatalf("the reply body is in the error: %v", err)
 				}
 			default:
 				if err != nil || rt != "rt-1" || id == "" {

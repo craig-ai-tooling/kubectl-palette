@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -84,7 +85,7 @@ func TestRefreshRotationPersisted(t *testing.T) {
 		t.Fatalf("rotated pair not persisted: %+v", s)
 	}
 	fi, _ := os.Stat(m.File)
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no mode bits
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 }
@@ -214,6 +215,106 @@ func TestRefreshAfterDeleteSavesNothing(t *testing.T) {
 	if _, err := os.Stat(m.File); err == nil {
 		t.Fatal("session file recreated")
 	}
+}
+
+// Ctrl-C while the issuer handles a refresh: the refresh token is spent by then, so the new
+// pair must still reach the disk.
+func TestInterruptedRefreshStillPersists(t *testing.T) {
+	now := time.Now()
+	r := &ctxRefresher{now: now, started: make(chan struct{}), hold: 50 * time.Millisecond}
+	m := newMgr(t, r, now)
+	if err := m.Save(Session{IDToken: jwt(now.Add(-time.Hour), "old"), RefreshToken: "rt-0", IDExpiry: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-r.started; cancel() }()
+	if _, _, err := m.IDToken(ctx); err != nil {
+		t.Fatalf("interrupted refresh failed: %v", err)
+	}
+	if s, err := m.Load(); err != nil || s.RefreshToken != "rt-1" {
+		t.Fatalf("new pair not saved: %+v %v", s, err)
+	}
+	// An interrupt before the refresh starts spends nothing.
+	if err := m.Save(Session{IDToken: jwt(now.Add(-time.Hour), "old"), RefreshToken: "rt-0", IDExpiry: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	r.calls = 0
+	if _, _, err := m.IDToken(ctx); !errors.Is(err, context.Canceled) || r.calls != 0 {
+		t.Fatalf("err %v calls %d, want a cancelled call that spends nothing", err, r.calls)
+	}
+}
+
+// The issuer never answers: the interrupt ends the wait after the grace period.
+func TestShieldedContextEndsAfterGrace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	out, done := shielded(ctx, 30*time.Millisecond)
+	defer done()
+	cancel()
+	if out.Err() != nil {
+		t.Fatal("cancelled at once")
+	}
+	select {
+	case <-out.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("still running long after the grace period")
+	}
+}
+
+// ctxRefresher answers after hold unless its context ends first, like an HTTP request.
+type ctxRefresher struct {
+	now     time.Time
+	started chan struct{}
+	hold    time.Duration
+	calls   int
+}
+
+func (r *ctxRefresher) Refresh(ctx context.Context, _ string) (string, string, error) {
+	r.calls++
+	close(r.started)
+	select {
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	case <-time.After(r.hold):
+		return jwt(r.now.Add(time.Hour), "new"), "rt-1", nil
+	}
+}
+
+func TestLockFileExcludes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d", "x.lock")
+	a, err := LockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := TryLockFile(path); err != nil || b != nil {
+		t.Fatalf("second lock while the first is held: %v, %v", b, err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		b, err := LockFile(path)
+		if err == nil {
+			b.Unlock()
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("LockFile returned while the lock was held: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	a.Unlock()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter never got the released lock")
+	}
+	c, err := TryLockFile(path)
+	if err != nil || c == nil {
+		t.Fatalf("free lock not taken: %v, %v", c, err)
+	}
+	c.Unlock()
 }
 
 type blockingRefresher struct {

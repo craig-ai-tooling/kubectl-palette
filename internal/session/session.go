@@ -29,6 +29,9 @@ const RefreshMargin = 60 * time.Second
 // could not reach Palette.
 const StaleGrace = 10 * time.Second
 
+// interruptGrace is how long a refresh that has started may run on after Ctrl-C.
+const interruptGrace = 5 * time.Second
+
 // ErrNoSession means the user has to log in again.
 var ErrNoSession = errors.New("no valid session: run: kubectl palette login")
 
@@ -201,7 +204,12 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string) (Session, er
 	if s.RefreshToken == "" {
 		return s, ErrNoSession
 	}
-	id, rt, err := m.Refresher.Refresh(ctx, s.RefreshToken)
+	if err := ctx.Err(); err != nil {
+		return s, err
+	}
+	rctx, done := shielded(ctx, interruptGrace)
+	defer done()
+	id, rt, err := m.Refresher.Refresh(rctx, s.RefreshToken)
 	if err != nil {
 		if errors.Is(err, ErrSessionGone) {
 			return s, &GoneError{RefreshToken: s.RefreshToken}
@@ -221,6 +229,23 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string) (Session, er
 		return s, fmt.Errorf("persist refreshed session (log in again if this repeats): %w", err)
 	}
 	return ns, nil
+}
+
+// shielded returns a context that outlives ctx by grace. Palette spends the refresh token
+// when the request arrives, so dropping the reply on Ctrl-C (kubectl and this process get the
+// signal together) would leave a spent token on disk and force a new browser login.
+func shielded(ctx context.Context, grace time.Duration) (context.Context, func()) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		t := time.NewTimer(grace)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel()
+		case <-out.Done():
+		}
+	})
+	return out, func() { stop(); cancel() }
 }
 
 // Identity reads the email and groups claims of a JWT without verifying it. These are what

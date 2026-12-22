@@ -235,10 +235,7 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 			fmt.Fprintf(a.Stderr, "removed %s left from an earlier tenant entry named %s\n", plural(n, "context", "contexts"), a.Paths.Entry())
 		}
 	}
-	if err := a.Paths.Save(cfg); err != nil {
-		return err
-	}
-	if err := a.sessionMgr().Save(sess); err != nil {
+	if err := a.saveLogin(cfg, sess); err != nil {
 		return err
 	}
 	if err := root.SetActive(a.Paths.Entry()); err != nil {
@@ -266,6 +263,21 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 		fmt.Fprintf(a.Stderr, "one cluster found and selected: %s. Run: kubectl palette use\n", c.Ref())
 	}
 	return nil
+}
+
+// saveLogin writes the config and session of a new login. It holds the session lock: a refresh
+// of the previous session that is in flight finishes first, so it cannot write that session
+// back over the new one, which may belong to another user.
+func (a *App) saveLogin(cfg config.Config, sess session.Session) error {
+	lk, err := session.LockFile(a.Paths.SessionLock())
+	if err != nil {
+		return fmt.Errorf("lock session: %w", err)
+	}
+	defer lk.Unlock()
+	if err := a.Paths.Save(cfg); err != nil {
+		return err
+	}
+	return a.sessionMgr().Save(sess)
 }
 
 // loginServer resolves a server URL and tenant to an issuer, then logs in. It never wipes

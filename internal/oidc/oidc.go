@@ -126,19 +126,45 @@ func (r Refresher) Refresh(ctx context.Context, refreshToken string) (string, st
 	tok, err := oc.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken, Expiry: time.Now().Add(-time.Hour)}).Token()
 	if err != nil {
 		var re *oauth2.RetrieveError
-		if errors.As(err, &re) && re.Response != nil && re.Response.StatusCode < 500 {
+		if errors.As(err, &re) && re.Response != nil && !transient(re) {
 			if re.ErrorCode != "" {
 				return "", "", fmt.Errorf("%w (issuer said %q)", session.ErrSessionGone, re.ErrorCode)
 			}
 			return "", "", session.ErrSessionGone
 		}
-		return "", "", err
+		return "", "", tokenError(err)
 	}
 	id, _ := tok.Extra("id_token").(string)
 	if id == "" {
 		return "", "", errors.New("refresh reply had no id_token")
 	}
 	return id, tok.RefreshToken, nil
+}
+
+// transient reports whether the issuer refused a refresh for a reason that says nothing about
+// the refresh token: it is down, busy or limiting requests. The session is kept and the next
+// call tries again, instead of a new browser login.
+func transient(re *oauth2.RetrieveError) bool {
+	switch re.ErrorCode {
+	case "temporarily_unavailable", "server_error", "slow_down":
+		return true
+	}
+	switch c := re.Response.StatusCode; c {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	default:
+		return c >= 500
+	}
+}
+
+// tokenError replaces the oauth2 library's error for a reply it could not read as OAuth. That
+// one quotes the whole body, which can be a proxy's HTML page and is never to be printed.
+func tokenError(err error) error {
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) || re.Response == nil || re.ErrorCode != "" {
+		return err
+	}
+	return fmt.Errorf("the token endpoint answered HTTP %d", re.Response.StatusCode)
 }
 
 // LoginOptions drive the browser flow.
@@ -373,7 +399,7 @@ wait:
 	xctx := context.WithValue(ctx, oauth2.HTTPClient, hc)
 	tok, err := oc.Exchange(xctx, res.code, exchange...)
 	if err != nil {
-		return session.Session{}, cfg, fmt.Errorf("exchange login code: %w", err)
+		return session.Session{}, cfg, fmt.Errorf("exchange login code: %w", tokenError(err))
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {
