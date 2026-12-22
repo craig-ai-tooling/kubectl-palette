@@ -233,9 +233,17 @@ const interruptGrace = 5 * time.Second
 
 // shielded returns a context that outlives ctx by grace. Palette spends the refresh token
 // when the request arrives, so dropping the reply on Ctrl-C (kubectl and this process get the
-// signal together) would leave a spent token on disk and force a new browser login.
+// signal together) would leave a spent token on disk and force a new browser login. A
+// deadline of ctx still holds.
 func shielded(ctx context.Context, grace time.Duration) (context.Context, func()) {
-	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	base := context.WithoutCancel(ctx)
+	var out context.Context
+	var cancel context.CancelFunc
+	if d, ok := ctx.Deadline(); ok {
+		out, cancel = context.WithDeadline(base, d)
+	} else {
+		out, cancel = context.WithCancel(base)
+	}
 	stop := context.AfterFunc(ctx, func() {
 		t := time.NewTimer(grace)
 		defer t.Stop()

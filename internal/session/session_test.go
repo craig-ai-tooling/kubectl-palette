@@ -260,6 +260,17 @@ func TestShieldedContextEndsAfterGrace(t *testing.T) {
 	}
 }
 
+func TestShieldedContextKeepsTheDeadline(t *testing.T) {
+	want := time.Now().Add(time.Hour)
+	ctx, cancel := context.WithDeadline(context.Background(), want)
+	defer cancel()
+	out, done := shielded(ctx, time.Second)
+	defer done()
+	if got, ok := out.Deadline(); !ok || !got.Equal(want) {
+		t.Fatalf("deadline %v %v, want %v", got, ok, want)
+	}
+}
+
 // ctxRefresher answers after hold unless its context ends first, like an HTTP request.
 type ctxRefresher struct {
 	now     time.Time
