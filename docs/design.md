@@ -165,7 +165,17 @@ Some tenants have only admin kubeconfigs, so the contexts above never helped the
 What a context depends on. Each call runs `kubectl-palette token`, so it needs the plugin
 on PATH and a valid login session. With Palette as the identity provider a token lasts up to
 60 minutes and renewing it needs Palette. Contexts remove the need to look clusters up in
-Palette, not the need for Palette to issue tokens.
+Palette, not the need for Palette to issue tokens. A token is renewed at half its life (from
+its `iat` claim), not in its last minute. If Palette cannot be reached then, the cached token
+is still served and a later call tries again a minute later, so an outage leaves up to half
+the token's life of working access. This early attempt never fails a call and takes 10 seconds
+at most, once a minute: it does not wait for another process that is renewing, and a rejected
+session surfaces only in the token's last minute. A token without `iat` is renewed 60 seconds
+before it expires.
+`token` reports the renewal time as the credential's `expirationTimestamp`, so a
+long-running client that caches the credential (k9s, a dashboard) also comes back at half
+life. A token served after a failed renewal is reported valid for one minute at most, so
+such a client keeps retrying.
 
 ## Virtual clusters
 
