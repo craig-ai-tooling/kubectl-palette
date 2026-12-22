@@ -15,13 +15,16 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
 	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
+	"github.com/craig-ai-tooling/kubectl-palette/internal/palette"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/session"
 )
 
@@ -92,6 +95,12 @@ func Discover(ctx context.Context, issuer string, hc *http.Client) (*gooidc.Prov
 	_ = p.Claims(&claims)
 	ep := p.Endpoint()
 	e := Endpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL}
+	// The login code, the client secret and every refresh token go to these two.
+	for _, u := range []struct{ what, url string }{{"authorization endpoint", e.AuthURL}, {"token endpoint", e.TokenURL}} {
+		if err := palette.CheckHTTPS(u.what, u.url); err != nil {
+			return nil, Endpoints{}, fmt.Errorf("discover %s: %w", issuer, err)
+		}
+	}
 	for _, m := range claims.Methods {
 		if m == "S256" {
 			e.S256 = true
@@ -200,19 +209,53 @@ func randomString() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func listen(ports []int) (net.Listener, int, error) {
+// listen opens the first port that is free on both loopback addresses. The redirect goes to
+// "localhost", which a browser may try as ::1 first. With only 127.0.0.1 open, another
+// program on [::1]:<port> (a dev server, another user of this machine) would receive the
+// login code instead. A machine without IPv6 gets the 127.0.0.1 listener alone.
+func listen(ports []int) ([]net.Listener, int, error) {
 	if len(ports) == 0 {
 		ports = DefaultPorts
 	}
 	var last error
 	for _, p := range ports {
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
-		if err == nil {
-			return l, l.Addr().(*net.TCPAddr).Port, nil // port 0 asks the OS, used by tests
+		l4, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			last = err
+			continue
 		}
+		port := l4.Addr().(*net.TCPAddr).Port // port 0 asks the OS, used by tests
+		l6, err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port))
+		switch {
+		case err == nil:
+			return []net.Listener{l4, l6}, port, nil
+		case !addrInUse(err):
+			return []net.Listener{l4}, port, nil
+		}
+		l4.Close()
 		last = err
 	}
-	return nil, 0, fmt.Errorf("no free login port among %v: %w", ports, last)
+	return nil, 0, fmt.Errorf("no free login port among %v, close the program that uses one and try again: %w", ports, last)
+}
+
+// addrInUse reports whether a listen failed because another program has the address.
+func addrInUse(err error) bool {
+	const wsaEADDRINUSE = 10048 // Windows does not report it as syscall.EADDRINUSE
+	var no syscall.Errno
+	if !errors.As(err, &no) {
+		return false
+	}
+	return no == syscall.EADDRINUSE || runtime.GOOS == "windows" && no == wsaEADDRINUSE
+}
+
+// issuerError is the error a redirect carries, with the issuer's explanation when it sent
+// one. Both come from a URL, so they are quoted before they reach the terminal.
+func issuerError(q url.Values) error {
+	msg := fmt.Sprintf("issuer returned error %q", q.Get("error"))
+	if d := []rune(q.Get("error_description")); len(d) > 0 {
+		msg += fmt.Sprintf(": %q", string(d[:min(len(d), 300)]))
+	}
+	return errors.New(msg)
 }
 
 // Login runs the authorization-code flow and returns the new session and the config with
@@ -226,11 +269,13 @@ func Login(ctx context.Context, o LoginOptions) (session.Session, config.Config,
 	}
 	cfg.AuthURL, cfg.TokenURL = ep.AuthURL, ep.TokenURL
 
-	ln, port, err := listen(o.Ports)
+	lns, port, err := listen(o.Ports)
 	if err != nil {
 		return session.Session{}, cfg, err
 	}
-	defer ln.Close()
+	for _, ln := range lns {
+		defer ln.Close()
+	}
 	redirect := fmt.Sprintf("http://localhost:%d", port)
 	oc := oauthConfig(cfg, redirect)
 
@@ -256,6 +301,7 @@ func Login(ctx context.Context, o LoginOptions) (session.Session, config.Config,
 		err  error
 	}
 	resCh := make(chan result, 1)
+	stray := make(chan string, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -263,33 +309,47 @@ func Login(ctx context.Context, o LoginOptions) (session.Session, config.Config,
 			http.NotFound(w, r) // favicon and probes
 			return
 		}
-		fail := func(msg string) {
+		fail := func(err error) {
 			http.Error(w, "Login failed. You can close this tab.", http.StatusBadRequest)
 			select {
-			case resCh <- result{err: errors.New(msg)}:
+			case resCh <- result{err: err}:
 			default:
 			}
 		}
 		if q.Get("state") != state {
-			fail("login reply had the wrong state value")
+			// Not the reply to this login: a tab of an earlier attempt, or another page
+			// calling this port. Refuse it and keep waiting for the real one.
+			http.Error(w, "This reply belongs to a different login attempt. Use the tab the plugin opened last.", http.StatusBadRequest)
+			note := "Ignored a login reply from a different attempt (state does not match). Still waiting: finish the login in the tab opened last."
+			if q.Get("error") != "" {
+				note += " That reply said: " + issuerError(q).Error() + "."
+			}
+			select {
+			case stray <- note:
+			default:
+			}
 			return
 		}
-		if e := q.Get("error"); e != "" {
-			fail("issuer returned error " + e)
+		if q.Get("error") != "" {
+			fail(issuerError(q))
 			return
 		}
 		if q.Get("code") == "" {
-			fail("login reply had no code")
+			fail(errors.New("login reply had no code"))
 			return
 		}
-		fmt.Fprint(w, "<html><body>Logged in to Palette. You can close this tab.</body></html>")
+		// The code is still to be exchanged, so do not claim success here.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<html><body>Palette login received. Go back to the terminal. You can close this tab.</body></html>")
 		select {
 		case resCh <- result{code: q.Get("code")}:
 		default:
 		}
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	for _, ln := range lns {
+		go func() { _ = srv.Serve(ln) }()
+	}
 	defer srv.Close()
 
 	fmt.Fprintf(o.Out, "Open this URL to log in:\n%s\n", authURL)
@@ -339,11 +399,17 @@ func Login(ctx context.Context, o LoginOptions) (session.Session, config.Config,
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	var res result
+	strayNoted := false
 wait:
 	for {
 		select {
 		case res = <-resCh:
 			break wait
+		case note := <-stray:
+			if !strayNoted {
+				strayNoted = true
+				fmt.Fprintln(o.Out, note)
+			}
 		case line := <-lines:
 			q, ok := parsePasted(line)
 			switch {
@@ -352,7 +418,7 @@ wait:
 			case q.Get("state") != state:
 				fmt.Fprintln(o.Out, "That address is from a different login attempt (state does not match). Paste the one from the URL you just opened.")
 			case q.Get("error") != "":
-				res = result{err: errors.New("issuer returned error " + q.Get("error"))}
+				res = result{err: issuerError(q)}
 				break wait
 			case q.Get("code") == "":
 				fmt.Fprintln(o.Out, "That address had no code. Paste the full address from the browser.")

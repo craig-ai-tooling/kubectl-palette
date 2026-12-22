@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -174,7 +175,6 @@ func TestLogin(t *testing.T) {
 	}{
 		{"no pkce", "good-code", "", false, ""},
 		{"pkce when advertised", "good-code", "", true, ""},
-		{"wrong state", "good-code", "evil", false, "wrong state"},
 		{"bad code", "bad-code", "", false, "exchange login code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,6 +203,136 @@ func TestLogin(t *testing.T) {
 				t.Fatalf("URL not printed: %s", out.String())
 			}
 		})
+	}
+}
+
+// A reply with another state is not this login's: a tab of an earlier attempt, or a page
+// calling the port. It is refused, the terminal says so once, and the login still completes.
+func TestLoginIgnoresForeignCallback(t *testing.T) {
+	f := newIssuer(t)
+	get := func(u string) int {
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Error(err)
+			return 0
+		}
+		defer resp.Body.Close()
+		io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	var mu sync.Mutex
+	var out strings.Builder
+	s, _, err := Login(context.Background(), LoginOptions{
+		Cfg: f.cfg(), Out: &syncWriter{&mu, &out}, Ports: []int{0}, Timeout: 10 * time.Second,
+		OpenBrowser: func(authURL string) error {
+			u, _ := url.Parse(authURL)
+			q := u.Query()
+			f.mu.Lock()
+			f.nonce = q.Get("nonce")
+			f.mu.Unlock()
+			go func() {
+				r := q.Get("redirect_uri")
+				for _, stray := range []string{"/?code=bad-code&state=evil", "/?error=access_denied&state=", "/?code=good-code"} {
+					if c := get(r + stray); c != http.StatusBadRequest {
+						t.Errorf("%s answered %d, want 400", stray, c)
+					}
+				}
+				// Give the note time to print before the real reply ends the wait.
+				time.Sleep(50 * time.Millisecond)
+				get(r + "/?code=good-code&state=" + url.QueryEscape(q.Get("state")))
+			}()
+			return nil
+		},
+	})
+	if err != nil || s.RefreshToken != "rt-1" {
+		t.Fatalf("session %+v err %v", s, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if n := strings.Count(out.String(), "Ignored a login reply"); n != 1 {
+		t.Fatalf("note printed %d times: %s", n, out.String())
+	}
+}
+
+// A lone foreign reply never logs anyone in: the login times out.
+func TestLoginForeignCallbackAloneTimesOut(t *testing.T) {
+	f := newIssuer(t)
+	_, _, err := Login(context.Background(), LoginOptions{
+		Cfg: f.cfg(), Out: io.Discard, Ports: []int{0}, OpenBrowser: f.browser("good-code", "evil"), Timeout: 300 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// The redirect goes to "localhost", which can mean 127.0.0.1 or ::1. Both must be ours.
+func TestListenTakesBothLoopbacks(t *testing.T) {
+	probe, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback here: %v", err)
+	}
+	defer probe.Close()
+	busy := probe.Addr().(*net.TCPAddr).Port
+
+	lns, port, err := listen([]int{0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lns {
+		defer l.Close()
+	}
+	if len(lns) != 2 {
+		t.Fatalf("%d listeners, want 127.0.0.1 and ::1", len(lns))
+	}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(port)), time.Second)
+		if err != nil {
+			t.Fatalf("%s: %v", host, err)
+		}
+		c.Close()
+	}
+
+	// Another program holds [::1]:<busy>: that port is skipped, though 127.0.0.1 is free.
+	if _, _, err := listen([]int{busy}); err == nil || !strings.Contains(err.Error(), "no free login port") {
+		t.Fatalf("a port taken on ::1 was used: err = %v", err)
+	}
+	again, got, err := listen([]int{busy, 0})
+	if err != nil || got == busy {
+		t.Fatalf("port %d err %v, want the next port", got, err)
+	}
+	for _, l := range again {
+		l.Close()
+	}
+}
+
+func TestIssuerErrorIsQuotedAndExplained(t *testing.T) {
+	for _, tc := range []struct{ name, query, want string }{
+		{"code only", "error=access_denied", `issuer returned error "access_denied"`},
+		{"with a description", "error=access_denied&error_description=No+role", `issuer returned error "access_denied": "No role"`},
+		{"control characters", "error=x%1b%5b2J", `issuer returned error "x\x1b[2J"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, err := url.ParseQuery(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := issuerError(q).Error(); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// Codes and tokens never go to a plain http endpoint, whatever discovery says.
+func TestDiscoverRefusesPlainHTTPEndpoints(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/auth",
+			"token_endpoint": "http://palette.example.com/token", "jwks_uri": srv.URL + "/jwks"})
+	}))
+	t.Cleanup(srv.Close)
+	if _, _, err := Discover(context.Background(), srv.URL, nil); err == nil || !strings.Contains(err.Error(), "token endpoint") || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
