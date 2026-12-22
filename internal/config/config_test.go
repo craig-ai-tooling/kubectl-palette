@@ -3,8 +3,10 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSafeName(t *testing.T) {
@@ -83,6 +85,26 @@ func TestCachedUIDSidecar(t *testing.T) {
 	}
 }
 
+// Another process reads the file while it is replaced. Windows refuses the rename until the
+// reader is done, so the write has to wait for it.
+func TestWriteFileAtomicWhileRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	if err := WriteFileAtomic(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(100 * time.Millisecond); r.Close() }()
+	if err := WriteFileAtomic(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "new" {
+		t.Fatalf("%q %v", b, err)
+	}
+}
+
 func TestWriteFileAtomicModes(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a", "b")
 	path := filepath.Join(dir, "f")
@@ -94,7 +116,7 @@ func TestWriteFileAtomicModes(t *testing.T) {
 	}
 	fi, _ := os.Stat(path)
 	di, _ := os.Stat(dir)
-	if fi.Mode().Perm() != 0o600 || di.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && (fi.Mode().Perm() != 0o600 || di.Mode().Perm() != 0o700) { // no mode bits there
 		t.Fatalf("modes file %v dir %v", fi.Mode().Perm(), di.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(dir)
