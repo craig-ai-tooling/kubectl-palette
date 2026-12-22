@@ -857,6 +857,31 @@ func TestShellInitPowershell(t *testing.T) {
 	}
 }
 
+// `use --no-context` points KUBECONFIG at a cluster file of the plugin. That file can name its
+// cluster like the context a later plain `use` adds. `use` drops the file from the list, so the
+// name is free.
+func TestUseAfterNoContextKeepsTheShortName(t *testing.T) {
+	h := ctxHarness(t)
+	own, err := h.a.Paths.ClusterFile("Default", "earlier", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := api.NewConfig()
+	cfg.Clusters["alpha"] = &api.Cluster{Server: "https://10.0.0.1:6443"}
+	cfg.Contexts["alpha"] = &api.Context{Cluster: "alpha", AuthInfo: "u"}
+	if err := clientcmd.WriteToFile(*cfg, own); err != nil {
+		t.Fatal(err)
+	}
+	h.env["KUBECONFIG"] = own
+	h.mustRunOut(t, "use", "alpha", "--print-env")
+	if recs := h.records(t); len(recs) != 1 || recs[0].Context != "alpha" {
+		t.Fatalf("records %+v, want context alpha", recs)
+	}
+}
+
 // Issue #15: a context name defined in another file of $KUBECONFIG is taken, because kubectl
 // keeps the first file's entry. Terminal pins do not count.
 func TestUseSkipsNamesInKubeconfigList(t *testing.T) {

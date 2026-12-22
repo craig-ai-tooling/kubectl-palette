@@ -109,8 +109,8 @@ It is the only code that writes there.
   kubeconfig is written through to its target.
 - A failure to record never fails the command that triggered it.
 - A new context never takes a context or cluster name defined in another file of
-  `$KUBECONFIG`, because kubectl keeps the first file's entry. Terminal pins are not
-  counted. An existing record keeps its name.
+  `$KUBECONFIG`, because kubectl keeps the first file's entry. The plugin's own files (terminal
+  pins, cluster files) are not counted. An existing record keeps its name.
 - Every write of the context file and the admin context file holds kubectl's own lock,
   `<file>.lock`, from the read to the write, as `kubectl config` does. The plugin waits up
   to 5 seconds for it. A lock held longer fails the write with a warning that names the
