@@ -11,12 +11,12 @@ spec:
   shortDescription: Target Spectro Palette clusters by name
   description: |
     Log in once through the browser with Spectro Cloud Palette's OIDC provider,
-    then name a cluster and run plain kubectl against it. Each terminal gets its
-    own single-cluster kubeconfig under ~/.kube/palette. Every OIDC cluster you
-    reach is also added as a context in ~/.kube/config, so kubectl --context works
-    in any terminal. A local index of cluster names keeps tab completion and the
+    then name a cluster and run plain kubectl against it. Each terminal keeps its
+    own current cluster. Every OIDC cluster you reach is also added as a context in
+    ~/.kube/config, so kubectl --context works in any terminal. A local index of cluster names keeps tab completion and the
     cluster picker fast for one cluster or a thousand.
-    Commands: login, use, exec, contexts, current, sync, logout.
+    Commands: login, tenants, tenant, use, exec, contexts, current, whoami, sync,
+    logout, shell-init, completion.
   caveats: |
     First login:
       kubectl palette login --server <palette-url> --tenant <org>
@@ -28,6 +28,8 @@ spec:
     Shell hook, so that "kubectl palette use <cluster>" sets KUBECONFIG in the
     current terminal (add to ~/.zshrc or ~/.bashrc):
       eval "$(kubectl-palette shell-init zsh)"     # or bash
+    PowerShell (add to $PROFILE; this also turns on tab completion):
+      kubectl palette shell-init powershell | Out-String | Invoke-Expression
     Without the hook, "use" opens a subshell. "kubectl palette exec <cluster> -- <args>"
     needs no hook.
 
