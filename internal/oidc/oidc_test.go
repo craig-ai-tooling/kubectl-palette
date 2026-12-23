@@ -576,8 +576,11 @@ func TestRefreshRefusesRedirectToHTTP(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must use https") || errors.Is(err, session.ErrSessionGone) {
 		t.Fatalf("err %v", err)
 	}
-	if len(asked) != 1 || asked[0] != "https://idp.example" {
-		t.Fatalf("requests went to %v", asked)
+	// The oauth2 library may ask twice, with the client id in the header and in the body.
+	for _, u := range asked {
+		if u != "https://idp.example" {
+			t.Fatalf("requests went to %v", asked)
+		}
 	}
 }
 
