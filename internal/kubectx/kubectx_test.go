@@ -870,13 +870,27 @@ func TestKubectlLockDanglingSymlink(t *testing.T) {
 	t.Cleanup(func() { KubectlLockWait = old })
 	d := t.TempDir()
 	kc := filepath.Join(d, "config")
-	if err := os.Symlink(filepath.Join(d, "not-yet"), kc); err != nil {
+	// Two links, the second relative, as a dotfiles manager makes them.
+	if err := os.Symlink(filepath.Join(d, "hop"), kc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("not-yet", filepath.Join(d, "hop")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Upsert(kc, filepath.Join(d, "contexts.json"), Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(kc + ".lock"); !os.IsNotExist(err) {
-		t.Fatalf("lock left behind: %v", err)
+	for _, l := range []string{"config", "not-yet"} {
+		if _, err := os.Stat(filepath.Join(d, l+".lock")); !os.IsNotExist(err) {
+			t.Fatalf("lock left behind for %s: %v", l, err)
+		}
+	}
+	for _, l := range []string{"config", "hop"} {
+		if fi, err := os.Lstat(filepath.Join(d, l)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s is no longer a link (%v)", l, err)
+		}
+	}
+	if cfg, err := clientcmd.LoadFromFile(filepath.Join(d, "not-yet")); err != nil || cfg.Contexts["a"] == nil {
+		t.Fatalf("the link's target did not get the context: %v", err)
 	}
 }

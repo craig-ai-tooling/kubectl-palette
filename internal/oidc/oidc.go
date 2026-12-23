@@ -61,10 +61,11 @@ func (t errorBodyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// WrapHTTP returns a client that applies the 200-with-error rule on top of hc.
+// WrapHTTP returns a client that applies the 200-with-error rule on top of hc, and follows no
+// redirect to plain http unless hc has a redirect policy of its own.
 func WrapHTTP(hc *http.Client) *http.Client {
 	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
+		hc = palette.NewHTTPClient()
 	}
 	base := hc.Transport
 	if base == nil {
@@ -72,6 +73,9 @@ func WrapHTTP(hc *http.Client) *http.Client {
 	}
 	c := *hc
 	c.Transport = errorBodyTransport{base: base}
+	if c.CheckRedirect == nil {
+		c.CheckRedirect = palette.HTTPSRedirects
+	}
 	return &c
 }
 
@@ -269,13 +273,17 @@ func listen(ports []int) ([]net.Listener, int, error) {
 }
 
 // addrInUse reports whether a listen failed because another program has the address.
-func addrInUse(err error) bool {
-	const wsaEADDRINUSE = 10048 // Windows does not report it as syscall.EADDRINUSE
+func addrInUse(err error) bool { return addrInUseOn(runtime.GOOS, err) }
+
+func addrInUseOn(goos string, err error) bool {
+	// Windows does not report either as a syscall.E constant. It answers "access denied", not
+	// "in use", when the other program opened the port for itself alone.
+	const wsaEACCES, wsaEADDRINUSE = 10013, 10048
 	var no syscall.Errno
 	if !errors.As(err, &no) {
 		return false
 	}
-	return no == syscall.EADDRINUSE || runtime.GOOS == "windows" && no == wsaEADDRINUSE
+	return no == syscall.EADDRINUSE || goos == "windows" && (no == wsaEADDRINUSE || no == wsaEACCES)
 }
 
 // issuerError is the error a redirect carries, with the issuer's explanation when it sent

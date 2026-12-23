@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -552,6 +553,51 @@ func TestHeadless(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Headless(tc.goos, func(k string) string { return tc.env[k] }); got != tc.want {
 				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A 307 makes the client send the request body again. A refresh token must not go out over
+// plain http because the token endpoint answered with one, and the session is not over.
+func TestRefreshRefusesRedirectToHTTP(t *testing.T) {
+	var asked []string
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.URL.Scheme+"://"+r.URL.Host)
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Request: r, Body: http.NoBody,
+			Header: http.Header{"Location": {"http://idp.example/token"}}}, nil
+	})}
+	r := Refresher{Cfg: config.Config{ClientID: "c", TokenURL: "https://idp.example/token"}, HTTP: hc}
+	_, _, err := r.Refresh(context.Background(), "rt-0")
+	if err == nil || !strings.Contains(err.Error(), "must use https") || errors.Is(err, session.ErrSessionGone) {
+		t.Fatalf("err %v", err)
+	}
+	if len(asked) != 1 || asked[0] != "https://idp.example" {
+		t.Fatalf("requests went to %v", asked)
+	}
+}
+
+func TestAddrInUseOn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		goos string
+		err  error
+		want bool
+	}{
+		{"in use", "linux", syscall.EADDRINUSE, true},
+		{"no IPv6", "linux", syscall.EADDRNOTAVAIL, false},
+		{"Windows in use", "windows", syscall.Errno(10048), true},
+		{"Windows, held by one program alone", "windows", syscall.Errno(10013), true},
+		{"Windows no IPv6", "windows", syscall.Errno(10049), false},
+		{"other error", "windows", errors.New("x"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := addrInUseOn(tc.goos, fmt.Errorf("listen: %w", tc.err)); got != tc.want {
+				t.Fatalf("got %v", got)
 			}
 		})
 	}

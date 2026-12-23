@@ -111,7 +111,7 @@ func (a *App) httpClient() *http.Client {
 	if a.HTTP != nil {
 		return a.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return palette.NewHTTPClient()
 }
 
 // Run executes one command line and returns the exit code.
@@ -666,17 +666,22 @@ func (a *App) fetchOIDC(ctx context.Context, cl *palette.Client, c index.Cluster
 	if err != nil {
 		return nil, err
 	}
-	o, perr := kubeconfig.ParseOIDC(raw)
+	all, perr := kubeconfig.ParseAllOIDC(raw)
 	if perr != nil && !errors.Is(perr, kubeconfig.ErrNotOIDC) {
 		// Without a readable issuer nothing says that the cluster trusts this login.
 		return nil, fmt.Errorf("read kubeconfig for %s: %w", c.Ref(), perr)
 	}
 	// The token this plugin hands out comes from the Palette login. A cluster that trusts
-	// another identity provider would reject it, so never point such a cluster at it.
-	if perr == nil && !sameIssuer(o.Issuer, cfg.Issuer) {
-		return nil, fmt.Errorf("%s: %w (%s). Use the kubeconfig from Palette for it", c.Ref(), errOtherIssuer, issuerHost(o.Issuer))
+	// another identity provider would reject it, so never point such a cluster at it. Rewrite
+	// does that for every OIDC user in the file, so all of them count.
+	secrets := []string{cfg.ClientSecret}
+	for _, o := range all {
+		if !sameIssuer(o.Issuer, cfg.Issuer) {
+			return nil, fmt.Errorf("%s: %w (%s). Use the kubeconfig from Palette for it", c.Ref(), errOtherIssuer, issuerHost(o.Issuer))
+		}
+		secrets = append(secrets, o.ClientSecret)
 	}
-	raw, err = kubeconfig.Rewrite(raw, kubeconfig.RewriteOptions{Tenant: a.Paths.Entry(), IssuerID: config.IssuerID(cfg.Issuer), Secrets: []string{cfg.ClientSecret, o.ClientSecret}})
+	raw, err = kubeconfig.Rewrite(raw, kubeconfig.RewriteOptions{Tenant: a.Paths.Entry(), IssuerID: config.IssuerID(cfg.Issuer), Secrets: secrets})
 	if err != nil {
 		return nil, fmt.Errorf("rewrite kubeconfig for %s: %w", c.Ref(), err)
 	}
@@ -766,7 +771,7 @@ func (a *App) use(ctx context.Context, args []string) error {
 	if !*admin && !*noContext {
 		// The terminal will list the context file itself, so the $KUBECONFIG note is moot.
 		a.envNoted = true
-		if name := a.recordContext(c, path, fetched); name != "" {
+		if name := a.recordContext(c, path, fetched, true); name != "" {
 			if v, perr := a.pinTerminal(name); perr != nil {
 				a.warnf("could not pin this terminal to context %s, using the cluster file: %v", name, perr)
 			} else {
@@ -974,7 +979,7 @@ func (a *App) execCmd(ctx context.Context, args []string) int {
 		if err != nil {
 			return 0, err
 		}
-		if q := pos[0]; q != c.Name && q != c.Ref() {
+		if q := pos[0]; !c.Named(q) {
 			// A prefix picks the one cluster it fits. When the cluster that was meant is gone,
 			// that is another cluster, and nothing else here would say so.
 			fmt.Fprintf(a.Stderr, "note: no cluster is named %q, using %s%s\n", q, a.entryPrefix(), c.Ref())
@@ -984,7 +989,7 @@ func (a *App) execCmd(ctx context.Context, args []string) int {
 			return 0, err
 		}
 		if !*admin && !*noContext {
-			a.recordContext(c, path, fetched)
+			a.recordContext(c, path, fetched, false)
 		}
 		if !fresh {
 			a.maybeBackgroundSync(idx)

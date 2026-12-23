@@ -71,15 +71,29 @@ func isOIDCLogin(args []string) bool {
 	return false
 }
 
-// ParseOIDC extracts the issuer, client id, client secret and extra scopes from the
-// oidc-login get-token arguments of the first OIDC user.
+// ParseOIDC returns the first OIDC user of ParseAllOIDC. On an error it can hold what that
+// user's arguments did say.
 func ParseOIDC(raw []byte) (OIDC, error) {
-	var o OIDC
+	all, err := parseOIDC(raw, true)
+	if len(all) == 0 {
+		return OIDC{}, err
+	}
+	return all[0], err
+}
+
+// ParseAllOIDC extracts the issuer, client id, client secret and extra scopes from the
+// oidc-login get-token arguments of every OIDC user, in file order. One user without an issuer
+// or client id is an error.
+func ParseAllOIDC(raw []byte) ([]OIDC, error) { return parseOIDC(raw, false) }
+
+func parseOIDC(raw []byte, first bool) ([]OIDC, error) {
 	d, err := parse(raw)
 	if err != nil {
-		return o, err
+		return nil, err
 	}
+	var all []OIDC
 	for _, u := range users(d) {
+		var o OIDC
 		ex, ok := execOf(u)
 		if !ok {
 			continue
@@ -113,11 +127,17 @@ func ParseOIDC(raw []byte) (OIDC, error) {
 			}
 		}
 		if o.Issuer == "" || o.ClientID == "" {
-			return o, errors.New("oidc-login arguments lack --oidc-issuer-url or --oidc-client-id")
+			return append(all, o), errors.New("oidc-login arguments lack --oidc-issuer-url or --oidc-client-id")
 		}
-		return o, nil
+		all = append(all, o)
+		if first {
+			break
+		}
 	}
-	return o, ErrNotOIDC
+	if len(all) == 0 {
+		return nil, ErrNotOIDC
+	}
+	return all, nil
 }
 
 // tokenArgs are the exec arguments of a rewritten file. A named tenant entry is spelled out

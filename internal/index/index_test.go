@@ -117,14 +117,53 @@ func TestReplacedCharactersKeepNamesApart(t *testing.T) {
 			t.Fatalf("%q and %q are both shown as %q", other, c.UID, c.Ref())
 		}
 		refs[c.Ref()] = c.UID
+		if c.UID == "web\u200d" {
+			continue // shown the way Palette names another cluster, see below
+		}
 		if got, err := i.Resolve(c.Ref()); err != nil || got.UID != c.UID {
 			t.Fatalf("shown name %q resolved to %q, %v", c.Ref(), got.UID, err)
 		}
 	}
-	for _, n := range []string{"web\u200d", "web\u200c", "web"} {
-		if got, err := i.Resolve(n); err != nil || got.UID != n {
+	for _, n := range []string{"web\u200d", "web\u200c", "web\ufffd", "web"} {
+		got, err := i.Resolve(n)
+		if err != nil || got.UID != n {
 			t.Fatalf("Palette's name %q resolved to %q, %v", n, got.UID, err)
 		}
+		if !got.Named(n) {
+			t.Fatalf("%q is not taken as a full name of its cluster", n)
+		}
+	}
+	// "web\ufffd00200D" is one cluster's name in Palette and what another one is shown as. A
+	// command must not guess.
+	for _, q := range []string{"web\ufffd00200D", "p/web\ufffd00200D"} {
+		var amb *AmbiguousError
+		if got, err := i.Resolve(q); !errors.As(err, &amb) || len(amb.Candidates) != 2 {
+			t.Fatalf("%q resolved to %q, %v: want both clusters named", q, got.UID, err)
+		}
+	}
+}
+
+// An index file from before names were made printable can hold an escape sequence. It must not
+// reach the terminal until the next sync replaces the file, and a name that is printable
+// already stays as it is.
+func TestLoadMakesOldNamesPrintable(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "index.json")
+	old := &Index{Clusters: []Cluster{
+		{Name: "a\x1b[2J", Project: "p\x07", Host: "p\x07/h", UID: "u1"},
+		{Name: "web\ufffd00200D", Project: "p", UID: "u2"},
+	}}
+	if err := old.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	i, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := i.Clusters[0]; c.Name != "a\ufffd00001B[2J" || c.Project != "p\ufffd000007" || c.Host != "p\ufffd000007/h" {
+		t.Fatalf("got %q %q %q", c.Name, c.Project, c.Host)
+	}
+	if c := i.Clusters[1]; c.Name != "web\ufffd00200D" {
+		t.Fatalf("a printable name changed to %q", c.Name)
 	}
 }
 

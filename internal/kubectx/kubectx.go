@@ -168,9 +168,9 @@ var KubectlLockWait = 5 * time.Second
 // it can be: a held one is waited for, but a link in a directory the user cannot write to
 // is no reason to fail.
 func lockKubeconfig(path string) (func(), error) {
-	target := path
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		target = real
+	target, err := writeTarget(path)
+	if err != nil {
+		return nil, err
 	}
 	var held []string
 	release := func() {
@@ -196,6 +196,33 @@ func lockKubeconfig(path string) (func(), error) {
 	}
 	held = append(held, name)
 	return release, nil
+}
+
+// writeTarget returns the file a write to path has to replace. A symlink keeps pointing where
+// it did, also when its target does not exist yet (a dotfiles link made before the file):
+// renaming over the link itself would turn it into a regular file.
+func writeTarget(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return real, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		if sameLock(path) {
+			return path, nil // some Windows volumes do not resolve; without a link there is no need
+		}
+		return "", fmt.Errorf("resolve kubeconfig %s: %w", path, err)
+	}
+	for range 40 { // a loop of links is an error above, this only bounds the walk
+		link, err := os.Readlink(path)
+		if err != nil {
+			return path, nil // not a link: the file to create
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(path), link)
+		}
+		path = link
+	}
+	return "", fmt.Errorf("resolve kubeconfig %s: too many links", path)
 }
 
 // sameLock reports whether <path>.lock and the target's lock are one file. They differ only
@@ -326,8 +353,9 @@ func commit(registryPath string, recs []Record, kubeconfigPath string, cfg *api.
 }
 
 func saveKubeconfig(path string, cfg *api.Config) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+	path, err := writeTarget(path)
+	if err != nil {
+		return err
 	}
 	b, err := clientcmd.Write(*cfg)
 	if err != nil {

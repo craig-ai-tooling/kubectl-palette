@@ -919,3 +919,63 @@ func TestUseSkipsNamesInKubeconfigList(t *testing.T) {
 		})
 	}
 }
+
+// `contexts add` and `exec` leave $KUBECONFIG as it is. A file they find there ahead of the
+// context file keeps its names, wherever it is: kubectl would take the cluster from it.
+func TestNewContextAvoidsNamesTheShellKeeps(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		file   func(h *harness) string
+		listed bool // the context file is in the list too
+		args   []string
+		want   string
+	}{
+		{"add, user file in the cluster directory", underKubeDir, true, []string{"contexts", "add", "alpha"}, "Default/alpha"},
+		{"exec, user file in the cluster directory", underKubeDir, true, []string{"exec", "alpha", "--", "get", "pods"}, "Default/alpha"},
+		{"add, terminal pin with entries of its own", aPin, true, []string{"contexts", "add", "alpha"}, "Default/alpha"},
+		{"add, context file not in the list", underKubeDir, false, []string{"contexts", "add", "alpha"}, "alpha"},
+		{"use drops the file", underKubeDir, true, []string{"use", "alpha", "--print-env"}, "alpha"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ctxHarness(t)
+			other := tc.file(h)
+			if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := api.NewConfig()
+			cfg.Clusters["alpha"] = &api.Cluster{Server: "https://other.example"}
+			cfg.AuthInfos["x"] = &api.AuthInfo{Token: "t"}
+			cfg.Contexts["alpha"] = &api.Context{Cluster: "alpha", AuthInfo: "x"}
+			if err := clientcmd.WriteToFile(*cfg, other); err != nil {
+				t.Fatal(err)
+			}
+			list := []string{other}
+			if tc.listed {
+				list = append(list, ctxFileOf(t, h))
+			}
+			h.env["KUBECONFIG"] = strings.Join(list, string(filepath.ListSeparator))
+			h.run(tc.args...)
+			recs := h.records(t)
+			if len(recs) != 1 || recs[0].Context != tc.want {
+				t.Fatalf("records %+v, want context %q", recs, tc.want)
+			}
+			if !tc.listed || tc.args[0] == "use" {
+				return
+			}
+			rules := clientcmd.ClientConfigLoadingRules{Precedence: list}
+			merged, err := rules.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := merged.Clusters[merged.Contexts[tc.want].Cluster].Server; got == "https://other.example" {
+				t.Fatalf("context %s reaches the other file's cluster", tc.want)
+			}
+		})
+	}
+}
+
+func underKubeDir(h *harness) string { return filepath.Join(h.a.Paths.KubeDir, "config") }
+
+func aPin(h *harness) string {
+	return filepath.Join(h.a.Paths.Root().Home, TerminalsDir, "100-0123456789abcdef.yaml")
+}

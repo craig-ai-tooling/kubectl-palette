@@ -70,7 +70,10 @@ func (a *App) ctxEntry(c index.Cluster) kubectx.Entry {
 // a free name when the old one is taken, so `use` never selects someone else's cluster. A failure is a
 // warning, never an error: the command that called it already did its job. Admin mode must
 // not call this.
-func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
+//
+// repins says that the caller goes on to pin this terminal, which drops the plugin's own files
+// from its $KUBECONFIG.
+func (a *App) recordContext(c index.Cluster, path string, fetched, repins bool) string {
 	if !a.contextsEnabled() {
 		return ""
 	}
@@ -85,7 +88,7 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 		a.warnf("could not add a context for %s: %v", c.Ref(), err)
 		return ""
 	}
-	rec, err := kubectx.Upsert(file, reg, a.ctxEntry(c), src, a.now(), a.kubeconfigOthers())
+	rec, err := kubectx.Upsert(file, reg, a.ctxEntry(c), src, a.now(), a.kubeconfigOthers(repins))
 	if err != nil {
 		a.warnf("could not add a context for %s: %v", c.Ref(), err)
 		return ""
@@ -98,14 +101,21 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 }
 
 // kubeconfigOthers lists the files of $KUBECONFIG whose names a new context must not take.
-// The plugin's own files are left out, because `use` drops them from the list it hands back:
-// terminal pins, and the cluster files a `use --no-context` or an earlier release put there. A
+// The plugin's own files (terminal pins, and what is under its cluster directory) are left out
+// when the shell will not merge them with the context file: `use` drops them from the list it
+// hands back, and a list without the context file does not show the new context at all. A
 // cluster file can name its cluster like the context to be added, which would push `web` to
-// `project/web` for good.
-func (a *App) kubeconfigOthers() []string {
+// `project/web` for good. Every other command leaves the list as it is, so there kubectl would
+// take a name such a file defines from that file, and reach that file's cluster.
+func (a *App) kubeconfigOthers(repins bool) []string {
+	list := filepath.SplitList(a.getenv("KUBECONFIG"))
+	merged := false
+	for _, p := range list {
+		merged = merged || p != "" && absOr(p) == absOr(a.Paths.ContextFile())
+	}
 	var out []string
-	for _, p := range filepath.SplitList(a.getenv("KUBECONFIG")) {
-		if p == "" || a.pluginOwned(absOr(p)) {
+	for _, p := range list {
+		if p == "" || (repins || !merged) && a.pluginOwned(absOr(p)) {
 			continue
 		}
 		out = append(out, p)
@@ -281,7 +291,7 @@ func (a *App) recordContexts(files []clusterFile) (ctxOutcome, error) {
 			owners = append(owners, f)
 		}
 	}
-	res, err := kubectx.UpsertAll(file, reg, items, a.now(), a.kubeconfigOthers())
+	res, err := kubectx.UpsertAll(file, reg, items, a.now(), a.kubeconfigOthers(false))
 	if err != nil {
 		return out, err
 	}

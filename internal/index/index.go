@@ -275,6 +275,15 @@ func printable(name string) string {
 	return b.String()
 }
 
+// legacyName is printable for a name that may have gone through it already. A name that still
+// has a character printable replaces has not.
+func legacyName(name string) string {
+	if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0 {
+		return name
+	}
+	return printable(name)
+}
+
 func deleted(m palette.ClusterMeta) bool {
 	if strings.EqualFold(m.Annotations["deleted"], "true") {
 		return true
@@ -348,6 +357,11 @@ func Load(path string) (*Index, error) {
 	if err := json.Unmarshal(b, &i); err != nil {
 		return nil, fmt.Errorf("parse index %s: %w", path, err)
 	}
+	// An index from a release before printable holds names as Palette sent them.
+	for n := range i.Clusters {
+		c := &i.Clusters[n]
+		c.Name, c.Project, c.Host = legacyName(c.Name), legacyName(c.Project), legacyName(c.Host)
+	}
 	return &i, nil
 }
 
@@ -373,16 +387,28 @@ func (e *AmbiguousError) Error() string {
 	return fmt.Sprintf("%q is ambiguous, use project/cluster: %s", e.Query, strings.Join(e.Candidates, ", "))
 }
 
+// Named reports whether q is the cluster's full name or project/cluster form, as shown here or
+// as Palette has it.
+func (c Cluster) Named(q string) bool {
+	p := printable(q)
+	return c.Name == q || c.Name == p || c.Ref() == q || c.Ref() == p
+}
+
 // Resolve finds a cluster by name. Order: exact project/cluster, exact name, unique name
 // prefix. Several matches at one step are an error naming project/cluster forms.
+//
+// q can be a name as shown here or as Palette has it. The two differ only for a name with a
+// character printable replaces. One cluster can be shown the way another one is really named,
+// so both readings are matched at each step, and a q that fits two clusters picks neither.
 func (i *Index) Resolve(q string) (Cluster, error) {
-	if !strings.ContainsRune(q, unicode.ReplacementChar) {
-		q = printable(q) // the name as Palette has it finds the cluster too
-	}
+	p := printable(q)
 	steps := []func(Cluster) bool{
-		func(c Cluster) bool { return c.Ref() == q },
-		func(c Cluster) bool { return c.Name == q },
-		func(c Cluster) bool { return strings.HasPrefix(c.Name, q) || strings.HasPrefix(c.Ref(), q) },
+		func(c Cluster) bool { return c.Ref() == q || c.Ref() == p },
+		func(c Cluster) bool { return c.Name == q || c.Name == p },
+		func(c Cluster) bool {
+			return strings.HasPrefix(c.Name, q) || strings.HasPrefix(c.Ref(), q) ||
+				strings.HasPrefix(c.Name, p) || strings.HasPrefix(c.Ref(), p)
+		},
 	}
 	for _, match := range steps {
 		var hits []Cluster

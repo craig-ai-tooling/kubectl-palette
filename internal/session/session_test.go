@@ -5,9 +5,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -563,29 +567,92 @@ func TestEarlyRenewalDoesNotWaitForTheLock(t *testing.T) {
 	}
 }
 
-// The early request gets a deadline, so an unreachable Palette cannot hold up kubectl.
-func TestEarlyRenewalIsBounded(t *testing.T) {
+// Palette does not answer the connection: the early renewal gives up soon and the cached
+// token is served.
+func TestEarlyRenewalConnectIsBounded(t *testing.T) {
 	now := time.Now()
-	r := &deadlineRefresher{}
+	r := refresherFunc(func(ctx context.Context, _ string) (string, string, error) {
+		select {
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		case <-time.After(10 * time.Second):
+			return "", "", errors.New("the wait for a connection was not bounded")
+		}
+	})
 	m := newMgr(t, r, now)
-	if err := m.Save(Session{IDToken: jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute)), RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+	m.connectWait = 20 * time.Millisecond
+	id := jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute))
+	if err := m.Save(Session{IDToken: id, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := m.IDToken(context.Background()); err != nil {
-		t.Fatal(err)
+	start := time.Now()
+	got, _, err := m.IDToken(context.Background())
+	if err != nil || got != id {
+		t.Fatalf("got %q err %v", got, err)
 	}
-	if r.left <= 0 || r.left > EarlyRenewTimeout {
-		t.Fatalf("deadline in %v, want at most %v", r.left, EarlyRenewTimeout)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("held the call for %v", took)
 	}
 }
 
-type deadlineRefresher struct{ left time.Duration }
-
-func (d *deadlineRefresher) Refresh(ctx context.Context, _ string) (string, string, error) {
-	if t, ok := ctx.Deadline(); ok {
-		d.left = time.Until(t)
+// Palette has the request, and with it the old refresh token, but replies late. The reply
+// holds the only refresh token that still works, so the early renewal waits for it.
+func TestEarlyRenewalKeepsASlowReply(t *testing.T) {
+	now := time.Now()
+	id := jwtIat(now, now.Add(time.Hour))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = io.WriteString(w, id)
+	}))
+	defer srv.Close()
+	r := refresherFunc(func(ctx context.Context, rt string) (string, string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(rt))
+		if err != nil {
+			return "", "", err
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return "", "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return string(b), "rt-1", err
+	})
+	m := newMgr(t, r, now)
+	m.connectWait = 100 * time.Millisecond
+	old := jwtIat(now.Add(-40*time.Minute), now.Add(20*time.Minute))
+	if err := m.Save(Session{IDToken: old, RefreshToken: "rt-0", IDExpiry: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
 	}
-	return "", "", errors.New("unreachable")
+	if got, _, err := m.IDToken(context.Background()); err != nil || got != id {
+		t.Fatalf("got the old token: %v, err %v", got == old, err)
+	}
+	if s, _ := m.Load(); s.RefreshToken != "rt-1" {
+		t.Fatalf("the new refresh token was lost, disk has %q", s.RefreshToken)
+	}
+}
+
+type refresherFunc func(context.Context, string) (string, string, error)
+
+func (f refresherFunc) Refresh(ctx context.Context, rt string) (string, string, error) {
+	return f(ctx, rt)
+}
+
+// A lock path longer than Windows' MAX_PATH (260), as in a redirected profile, still locks.
+func TestLockLongPath(t *testing.T) {
+	dir := t.TempDir()
+	for len(dir) < 300 {
+		dir = filepath.Join(dir, strings.Repeat("d", 40))
+	}
+	p := filepath.Join(dir, "session.lock")
+	lk, err := LockFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Unlock()
+	if second, err := TryLockFile(p); err != nil || second != nil {
+		t.Fatalf("second lock %v, err %v: want held", second, err)
+	}
 }
 
 // The time IDToken returns is how long a client may cache the credential: the renewal time

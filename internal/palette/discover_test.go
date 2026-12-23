@@ -378,3 +378,25 @@ func TestAuthenticateRefusesRedirect(t *testing.T) {
 		t.Fatalf("requests = %v, want only the first", got)
 	}
 }
+
+func TestHTTPSRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		to   string
+		hops int
+		ok   bool
+	}{
+		{"https://b.example/x", 1, true},
+		{"http://127.0.0.1:8080/x", 1, true},
+		{"http://a.example/x?token=s3cret", 1, false},
+		{"https://b.example/x", 10, false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.to, nil)
+		err := HTTPSRedirects(req, make([]*http.Request, tc.hops))
+		if (err == nil) != tc.ok {
+			t.Errorf("%s after %d: %v", tc.to, tc.hops, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("the error prints the query: %v", err)
+		}
+	}
+}
