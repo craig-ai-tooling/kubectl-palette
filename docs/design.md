@@ -167,8 +167,11 @@ on PATH and a valid login session. With Palette as the identity provider a token
 60 minutes and renewing it needs Palette. Contexts remove the need to look clusters up in
 Palette, not the need for Palette to issue tokens. A token is renewed at half its life (from
 its `iat` claim), not in its last minute. If Palette cannot be reached then, the cached token
-is still served and each later call tries again, so an outage leaves up to half the token's
-life of working access. A token without `iat` is renewed 60 seconds before it expires.
+is still served and a later call tries again a minute later, so an outage leaves up to half
+the token's life of working access. This early attempt never fails a call and takes 10 seconds
+at most, once a minute: it does not wait for another process that is renewing, and a rejected
+session surfaces only in the token's last minute. A token without `iat` is renewed 60 seconds
+before it expires.
 `token` reports the renewal time as the credential's `expirationTimestamp`, so a
 long-running client that caches the credential (k9s, a dashboard) also comes back at half
 life. A token served after a failed renewal is reported valid for one minute at most, so
