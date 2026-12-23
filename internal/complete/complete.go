@@ -193,6 +193,20 @@ func Clusters(idx *index.Index, prefix string) []string {
 	return out
 }
 
+// ShellPlain keeps the candidates a shell takes as plain text. Names come from the Palette
+// server, and a bash completion script can put a candidate on the command line as it is, so
+// "x;reboot" or "$(id)" would run when the line is entered. A name left out can still be
+// typed in quotes. A space stays: it splits a word and runs nothing.
+func ShellPlain(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if !strings.ContainsAny(s, "$`\"'\\;&|<>(){}[]*?!#~^\n\r\t") {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func filter(in []string, prefix string) []string {
 	var out []string
 	for _, s := range in {

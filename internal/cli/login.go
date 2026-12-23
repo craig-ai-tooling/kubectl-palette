@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,6 +172,11 @@ func (a *App) loginSaved(ctx context.Context, root config.Paths, f loginFlags) e
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	for _, u := range []struct{ what, url string }{{"issuer", cfg.Issuer}, {"API URL", cfg.APIURL}} {
+		if err := palette.CheckHTTPS(u.what, u.url); err != nil {
+			return err
+		}
+	}
 	hc, err := a.httpFor(cfg)
 	if err != nil {
 		return err
@@ -235,10 +241,7 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 			fmt.Fprintf(a.Stderr, "removed %s left from an earlier tenant entry named %s\n", plural(n, "context", "contexts"), a.Paths.Entry())
 		}
 	}
-	if err := a.Paths.Save(cfg); err != nil {
-		return err
-	}
-	if err := a.sessionMgr().Save(sess); err != nil {
+	if err := a.saveLogin(cfg, sess); err != nil {
 		return err
 	}
 	if err := root.SetActive(a.Paths.Entry()); err != nil {
@@ -250,6 +253,7 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 		return fmt.Errorf("logged in, but building the cluster index failed (run: kubectl palette sync): %w", err)
 	}
 	fmt.Fprintf(a.Stderr, "logged in; indexed %d clusters in %.1fs\n", len(idx.Clusters), a.now().Sub(start).Seconds())
+	a.noteEmptyIndex(idx)
 	fmt.Fprintf(a.Stderr, "active tenant: %s\n", a.Paths.Entry())
 	a.autoContexts(ctx, idx, noContexts)
 	if len(idx.Clusters) == 1 {
@@ -265,6 +269,21 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 		fmt.Fprintf(a.Stderr, "one cluster found and selected: %s. Run: kubectl palette use\n", c.Ref())
 	}
 	return nil
+}
+
+// saveLogin writes the config and session of a new login. It holds the session lock: a refresh
+// of the previous session that is in flight finishes first, so it cannot write that session
+// back over the new one, which may belong to another user.
+func (a *App) saveLogin(cfg config.Config, sess session.Session) error {
+	lk, err := session.LockFile(a.Paths.SessionLock())
+	if err != nil {
+		return fmt.Errorf("lock session: %w", err)
+	}
+	defer lk.Unlock()
+	if err := a.Paths.Save(cfg); err != nil {
+		return err
+	}
+	return a.sessionMgr().Save(sess)
 }
 
 // loginServer resolves a server URL and tenant to an issuer, then logs in. It never wipes
@@ -285,7 +304,7 @@ func (a *App) loginServer(ctx context.Context, root config.Paths, f loginFlags) 
 		res, err = palette.ResolveHidden(ctx, hc, f.server, noUID, uid)
 	}
 	if err != nil {
-		return err
+		return caHint(err, f.caFile)
 	}
 	cfg := config.Config{
 		Issuer: res.Issuer, ClientID: res.UID, ClientSecret: f.clientSecret, APIURL: res.APIURL,
@@ -293,6 +312,9 @@ func (a *App) loginServer(ctx context.Context, root config.Paths, f loginFlags) 
 	}
 	if f.apiURL != "" {
 		cfg.APIURL = f.apiURL
+		if err := palette.CheckHTTPS("--api-url", cfg.APIURL); err != nil {
+			return err
+		}
 	}
 	name := f.name
 	if name == "" {
@@ -331,6 +353,19 @@ func (a *App) loginServer(ctx context.Context, root config.Paths, f loginFlags) 
 	}
 	a.Paths = root.ForTenant(name)
 	return a.finishLogin(ctx, root, cfg, sess, f.noContexts)
+}
+
+// caHint adds the way out to a certificate the system does not trust, which is what a
+// first login to a self-hosted Palette with a private CA ends in.
+func caHint(err error, caFile string) error {
+	var ce *tls.CertificateVerificationError
+	if !errors.As(err, &ce) {
+		return err
+	}
+	if caFile != "" {
+		return fmt.Errorf("%w\n%s does not cover this server's certificate: --ca-file needs the CA that signed it", err, caFile)
+	}
+	return fmt.Errorf("%w\nIf this Palette uses a private CA, pass it with --ca-file <pem>", err)
 }
 
 // checkEntry validates an entry name and refuses to reuse one that holds another issuer.

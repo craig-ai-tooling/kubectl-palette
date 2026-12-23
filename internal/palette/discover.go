@@ -80,6 +80,19 @@ func NormalizeServer(raw string) (string, error) {
 	return scheme + "://" + strings.ToLower(u.Host), nil
 }
 
+// CheckHTTPS refuses a URL that would carry a login code or a token in clear text. Plain http
+// is accepted only for loopback hosts, which tests use. what names the URL in the error.
+func CheckHTTPS(what, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return fmt.Errorf("%s %q is not a URL", what, raw)
+	}
+	if s := strings.ToLower(u.Scheme); s != "https" && !(s == "http" && IsLoopbackHost(u.Hostname())) {
+		return fmt.Errorf("%s %q must use https", what, raw)
+	}
+	return nil
+}
+
 func (o Org) isRoot() bool { return o.OrgName == "" || o.OrgName == RootOrg }
 
 func httpOrDefault(hc *http.Client) *http.Client {

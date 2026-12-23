@@ -174,6 +174,15 @@ from any of them.
   `login --ca-file <pem>`. The absolute path is saved in the entry's config. Every request
   for that entry (resolution, login, refresh, API) trusts that file in addition to the
   system roots.
+- The issuer, the API URL and the endpoints discovery returns must be https. Plain http is
+  accepted for loopback hosts only, which tests use.
+
+### 5a. The login listener
+- It listens on `127.0.0.1` and, where the machine has IPv6, on `[::1]`. The redirect goes to
+  `localhost`, which a browser may try as either. A port another program holds on one of the
+  two is not used, so that program cannot receive the login code.
+- A reply whose `state` is not this login's is refused and the login keeps waiting. A page
+  that calls the port cannot end the login.
 
 ### 6. API names are untrusted input
 Cluster and project names come from the Palette API. Treat them as untrusted when
@@ -181,6 +190,13 @@ building file paths.
 
 - Reject names that are empty, `.`, `..` or `.admin`, or that contain `/`, `\` or a NUL byte.
 - After joining, confirm the result is still inside the base directory.
+- The index replaces control and invisible formatting characters in names with `U+FFFD` and
+  the code point, so an escape sequence never reaches the terminal, completion stays one name
+  per line, and two different names never become the same one.
+- Tab completion leaves out a name with a character a shell acts on (`$`, `;`, a quote):
+  a completion script can insert a candidate unquoted. The PowerShell completer quotes, so it
+  offers every name. The line the shell hook evals is always quoted.
+- An OIDC kubeconfig with no readable issuer is refused, like one for another issuer.
 
 ```go
 func safeJoin(base, name string) (string, error) {
