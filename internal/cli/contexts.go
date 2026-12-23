@@ -98,13 +98,14 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 }
 
 // kubeconfigOthers lists the files of $KUBECONFIG whose names a new context must not take.
-// Terminal pins are left out: a clean pin defines no names, and `use` drops a pin that
-// holds other entries from the list it hands back.
+// The plugin's own files are left out, because `use` drops them from the list it hands back:
+// terminal pins, and the cluster files a `use --no-context` or an earlier release put there. A
+// cluster file can name its cluster like the context to be added, which would push `web` to
+// `project/web` for good.
 func (a *App) kubeconfigOthers() []string {
-	pins := a.terminalDir()
 	var out []string
 	for _, p := range filepath.SplitList(a.getenv("KUBECONFIG")) {
-		if p == "" || filepath.Dir(absOr(p)) == pins {
+		if p == "" || a.pluginOwned(absOr(p)) {
 			continue
 		}
 		out = append(out, p)
