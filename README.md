@@ -282,11 +282,12 @@ creates a new entry of the same name.
 
 Limits:
 
-- `$KUBECONFIG` is not consulted. If it is set and does not list the context file, kubectl in
-  that shell will not see the contexts, and the plugin prints one note saying so.
-- kubectl's own writes (`kubectl config set-context` and the like) are not coordinated with
-  the plugin's. Two writes at the same moment can lose one. Run the plugin's commands and
-  kubectl's config commands one at a time.
+- `$KUBECONFIG` does not choose the file that receives the contexts. If it is set and does not
+  list the context file, kubectl in that shell will not see the contexts, and the plugin
+  prints one note saying so. A new context never takes a name another listed file defines.
+- The plugin takes the lock kubectl uses, `<kubeconfig>.lock`, and waits up to 5 seconds for
+  it. A `kubectl config` command that is killed can leave that file behind. The plugin's
+  warning then names it; remove it when no such command is running.
 - The paste-back login has no PKCE, because Palette's discovery document advertises none.
   The code is protected only by the state check and its short life.
 
