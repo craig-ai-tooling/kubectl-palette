@@ -168,9 +168,11 @@ on PATH and a valid login session. With Palette as the identity provider a token
 Palette, not the need for Palette to issue tokens. A token is renewed at half its life (from
 its `iat` claim), not in its last minute. If Palette cannot be reached then, the cached token
 is still served and a later call tries again a minute later, so an outage leaves up to half
-the token's life of working access. This early attempt never fails a call and takes 10 seconds
-at most, once a minute: it does not wait for another process that is renewing, and a rejected
-session surfaces only in the token's last minute. A token without `iat` is renewed 60 seconds
+the token's life of working access. This early attempt never fails a call. It gives up
+when Palette takes more than 10 seconds to accept the connection, tries at most once a minute
+and does not wait for another process that is renewing. Once connected it waits for the reply
+as long as any renewal does (30 seconds): Palette has spent the refresh token by then, and the
+reply holds the next one. A rejected session surfaces only in the token's last minute. A token without `iat` is renewed 60 seconds
 before it expires.
 `token` reports the renewal time as the credential's `expirationTimestamp`, so a
 long-running client that caches the credential (k9s, a dashboard) also comes back at half

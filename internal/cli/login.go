@@ -264,7 +264,7 @@ func (a *App) finishLogin(ctx context.Context, root config.Paths, cfg config.Con
 			return nil
 		}
 		if !noContexts {
-			a.recordContext(c, path, fetched)
+			a.recordContext(c, path, fetched, false)
 		}
 		fmt.Fprintf(a.Stderr, "one cluster found and selected: %s. Run: kubectl palette use\n", c.Ref())
 	}

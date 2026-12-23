@@ -106,11 +106,13 @@ It is the only code that writes there.
 - A kubeconfig that does not parse is never overwritten. The command warns and carries on.
 - Every change holds a lock on the registry, loads the file, edits in memory and writes
   the registry and the kubeconfig through a mode-600 temp file and a rename. A symlinked
-  kubeconfig is written through to its target.
+  kubeconfig is written through to its target, which is created when it does not exist yet.
 - A failure to record never fails the command that triggered it.
 - A new context never takes a context or cluster name defined in another file of
-  `$KUBECONFIG`, because kubectl keeps the first file's entry. The plugin's own files (terminal
-  pins, cluster files) are not counted. An existing record keeps its name.
+  `$KUBECONFIG`, because kubectl keeps the first file's entry. `use` does not count
+  the plugin's own files (terminal pins, everything under the cluster directory), because it
+  drops them from the list. `contexts add`, `login` and `exec` leave the list alone and count
+  them when it also holds the context file. An existing record keeps its name.
 - Every write of the context file and the admin context file holds kubectl's own lock,
   `<file>.lock`, from the read to the write, as `kubectl config` does. The plugin waits up
   to 5 seconds for it. A lock held longer fails the write with a warning that names the
@@ -174,8 +176,8 @@ from any of them.
   `login --ca-file <pem>`. The absolute path is saved in the entry's config. Every request
   for that entry (resolution, login, refresh, API) trusts that file in addition to the
   system roots.
-- The issuer, the API URL and the endpoints discovery returns must be https. Plain http is
-  accepted for loopback hosts only, which tests use.
+- The issuer, the API URL and the endpoints discovery returns must be https, and so must
+  every redirect. Plain http is accepted for loopback hosts only, which tests use.
 
 ### 5a. The login listener
 - It listens on `127.0.0.1` and, where the machine has IPv6, on `[::1]`. The redirect goes to
@@ -192,7 +194,10 @@ building file paths.
 - After joining, confirm the result is still inside the base directory.
 - The index replaces control and invisible formatting characters in names with `U+FFFD` and
   the code point, so an escape sequence never reaches the terminal, completion stays one name
-  per line, and two different names never become the same one.
+  per line, and two different names never become the same one. A command takes a name as shown
+  or as Palette has it; one that fits two clusters that way is refused as ambiguous.
+- Every OIDC user of a downloaded kubeconfig must name the login's issuer, because every one
+  of them is pointed at the plugin's token.
 - Tab completion leaves out a name with a character a shell acts on (`$`, `;`, a quote):
   a completion script can insert a candidate unquoted. The PowerShell completer quotes, so it
   offers every name. The line the shell hook evals is always quoted.

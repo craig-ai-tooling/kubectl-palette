@@ -77,3 +77,32 @@ func TestKubeconfigWithoutIssuerIsRefused(t *testing.T) {
 		t.Fatal("the kubeconfig was saved")
 	}
 }
+
+// The second OIDC user of a kubeconfig is rewritten to this login's token like the first, so
+// its issuer counts too.
+func TestKubeconfigWithASecondIssuerIsRefused(t *testing.T) {
+	h := newHarness(t, time.Now().Add(time.Hour))
+	if code, _, e := h.run("sync"); code != 0 {
+		t.Fatal(e)
+	}
+	next := h.f.srv.Config.Handler
+	h.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/assets/kubeconfigclient") {
+			w.Write([]byte(oidcKubeconfig + `- name: second
+  user:
+    exec:
+      command: kubectl
+      args: [oidc-login, get-token, --oidc-issuer-url=https://idp.example, --oidc-client-id=c]
+`))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	code, _, e := h.run("use", "alpha", "--print-env")
+	if code == 0 || !strings.Contains(e, "different identity provider") {
+		t.Fatalf("exit %d: %s", code, e)
+	}
+	if _, err := os.Stat(filepath.Join(h.a.Paths.KubeDir, "Default", "alpha.yaml")); err == nil {
+		t.Fatal("the kubeconfig was saved")
+	}
+}

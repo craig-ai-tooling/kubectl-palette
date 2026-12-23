@@ -870,13 +870,72 @@ func TestKubectlLockDanglingSymlink(t *testing.T) {
 	t.Cleanup(func() { KubectlLockWait = old })
 	d := t.TempDir()
 	kc := filepath.Join(d, "config")
-	if err := os.Symlink(filepath.Join(d, "not-yet"), kc); err != nil {
+	// Two links, the second relative, as a dotfiles manager makes them.
+	if err := os.Symlink(filepath.Join(d, "hop"), kc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("not-yet", filepath.Join(d, "hop")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Upsert(kc, filepath.Join(d, "contexts.json"), Entry{Project: "p", Cluster: "a", UID: "u"}, plain("https://a.example.test"), t0, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(kc + ".lock"); !os.IsNotExist(err) {
-		t.Fatalf("lock left behind: %v", err)
+	for _, l := range []string{"config", "not-yet"} {
+		if _, err := os.Stat(filepath.Join(d, l+".lock")); !os.IsNotExist(err) {
+			t.Fatalf("lock left behind for %s: %v", l, err)
+		}
+	}
+	for _, l := range []string{"config", "hop"} {
+		if fi, err := os.Lstat(filepath.Join(d, l)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s is no longer a link (%v)", l, err)
+		}
+	}
+	if cfg, err := clientcmd.LoadFromFile(filepath.Join(d, "not-yet")); err != nil || cfg.Contexts["a"] == nil {
+		t.Fatalf("the link's target did not get the context: %v", err)
+	}
+}
+
+// writeTarget follows a link the way the OS does: ".." after a linked directory leaves the
+// directory it points to, not the one it is in.
+func TestWriteTargetOfADanglingLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"home", "dotfiles/kube", "dotfiles/generated", "home/generated"} {
+		if err := os.MkdirAll(filepath.Join(d, p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{
+		"home/.kube":           filepath.Join(d, "dotfiles", "kube"),
+		"dotfiles/kube/config": "../generated/config",
+		"dotfiles/kube/lost":   "../nowhere/config",
+	} {
+		if err := os.Symlink(to, filepath.Join(d, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, path, want string }{
+		{"through a linked directory", "home/.kube/config", "dotfiles/generated/config"},
+		{"no link, file missing", "home/new", "home/new"},
+		{"no link, directory missing", "home/x/new", "home/x/new"},
+		{"the target's directory is missing", "home/.kube/lost", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := writeTarget(filepath.Join(d, tc.path))
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("got %s, want an error", got)
+				}
+				return
+			}
+			if err != nil || got != filepath.Join(d, tc.want) {
+				t.Fatalf("got %s, %v, want %s", got, err, tc.want)
+			}
+		})
 	}
 }

@@ -1,6 +1,8 @@
 package kubeconfig
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -142,5 +144,29 @@ func TestRewriteExecArgsPerTenant(t *testing.T) {
 		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
 			t.Errorf("tenant %q: args %v, want %v", tc.tenant, got, tc.want)
 		}
+	}
+}
+
+// Rewrite points every OIDC user at the plugin, so a caller has to see the issuer of each.
+func TestParseAllOIDC(t *testing.T) {
+	const user = `- name: %s
+  user:
+    exec:
+      command: kubectl
+      args: [oidc-login, get-token, %s--oidc-client-id=c]
+`
+	doc := func(us ...string) []byte { return []byte("users:\n" + strings.Join(us, "")) }
+	one := fmt.Sprintf(user, "one", "--oidc-issuer-url=https://one.example, ")
+	two := fmt.Sprintf(user, "two", "--oidc-issuer-url=https://two.example, ")
+	none := fmt.Sprintf(user, "none", "")
+	all, err := ParseAllOIDC(doc(one, "- name: cert\n  user: {token: t}\n", two))
+	if err != nil || len(all) != 2 || all[0].Issuer != "https://one.example" || all[1].Issuer != "https://two.example" {
+		t.Fatalf("got %+v, %v", all, err)
+	}
+	if _, err := ParseAllOIDC(doc(one, none)); err == nil || errors.Is(err, ErrNotOIDC) {
+		t.Fatalf("a second user without an issuer: %v", err)
+	}
+	if o, err := ParseOIDC(doc(one, none)); err != nil || o.Issuer != "https://one.example" {
+		t.Fatalf("ParseOIDC reads the first user only: %+v, %v", o, err)
 	}
 }

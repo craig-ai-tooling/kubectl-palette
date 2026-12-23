@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,10 +35,12 @@ const StaleGrace = 10 * time.Second
 // it asks again, so a long-running client retries the renewal while Palette is down.
 const StaleRecheck = 60 * time.Second
 
-// EarlyRenewTimeout bounds a renewal while the cached token still has more than RefreshMargin
-// left. A dropped connection (VPN off, a firewall) would otherwise hold each kubectl call for
-// the HTTP client's 30 seconds although a valid token is at hand.
-const EarlyRenewTimeout = 10 * time.Second
+// EarlyConnectTimeout bounds how long a renewal may take to connect while the cached token
+// still has more than RefreshMargin left. A dropped connection (VPN off, a firewall) would
+// otherwise hold each kubectl call for the HTTP client's 30 seconds although a valid token is
+// at hand. It ends with the connection: Palette spends the refresh token when the request
+// arrives, so a slow reply is waited for like in any other renewal.
+const EarlyConnectTimeout = 10 * time.Second
 
 // ErrNoSession means the user has to log in again.
 var ErrNoSession = errors.New("no valid session: run: kubectl palette login")
@@ -83,6 +86,8 @@ type Manager struct {
 	LockPath  string
 	Refresher Refresher
 	Now       func() time.Time
+
+	connectWait time.Duration // replaces EarlyConnectTimeout in tests
 }
 
 func dirOf(p string) string { return filepath.Dir(p) }
@@ -190,7 +195,7 @@ func (m *Manager) IDToken(ctx context.Context) (string, time.Time, error) {
 
 // renewEarly renews a token that is past half its life and still valid. The cached token is
 // good enough, so nothing that goes wrong here fails or holds up the call: another process
-// that is renewing is not waited for, the request is bounded, and after a failure no call
+// that is renewing is not waited for, connecting is bounded, and after a failure no call
 // tries again for StaleRecheck. A rejected session surfaces in the token's last minute, as it
 // did before early renewal.
 func (m *Manager) renewEarly(ctx context.Context, cached Session) (string, time.Time, error) {
@@ -200,9 +205,7 @@ func (m *Manager) renewEarly(ctx context.Context, cached Session) (string, time.
 	if m.failedRecently() {
 		return stale()
 	}
-	rctx, cancel := context.WithTimeout(ctx, EarlyRenewTimeout)
-	defer cancel()
-	s, err := m.refresh(rctx, "", true)
+	s, err := m.refresh(ctx, "", true)
 	switch {
 	case errors.Is(err, errBusy):
 		return stale()
@@ -272,14 +275,15 @@ func (m *Manager) RefreshAfterReject(ctx context.Context, rejected string) (stri
 }
 
 // refresh renews the session under the file lock. If staleRefresh is set and the stored
-// refresh token differs, someone else already refreshed and nothing is spent. With try set, a
-// lock another process holds gives errBusy instead of waiting.
-func (m *Manager) refresh(ctx context.Context, staleRefresh string, try bool) (Session, error) {
+// refresh token differs, someone else already refreshed and nothing is spent. early is for a
+// renewal the caller can do without: a lock another process holds gives errBusy instead of
+// waiting, and an issuer that does not answer the connection is given up on soon.
+func (m *Manager) refresh(ctx context.Context, staleRefresh string, early bool) (Session, error) {
 	if m.Refresher == nil {
 		return Session{}, ErrNoSession
 	}
 	lock := LockFile
-	if try {
+	if early {
 		lock = TryLockFile
 	}
 	lk, err := lock(m.LockPath)
@@ -310,6 +314,15 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string, try bool) (S
 	}
 	rctx, done := shielded(ctx, interruptGrace)
 	defer done()
+	if early {
+		wait := m.connectWait
+		if wait == 0 {
+			wait = EarlyConnectTimeout
+		}
+		var stop func()
+		rctx, stop = untilConnected(rctx, wait)
+		defer stop()
+	}
 	id, rt, err := m.Refresher.Refresh(rctx, s.RefreshToken)
 	if err != nil {
 		if errors.Is(err, ErrSessionGone) {
@@ -358,6 +371,15 @@ func shielded(ctx context.Context, grace time.Duration) (context.Context, func()
 		}
 	})
 	return out, func() { stop(); cancel() }
+}
+
+// untilConnected returns a context that ends after limit unless an HTTP request made with it
+// has a connection by then. Before that nothing was sent, so nothing is lost by giving up.
+func untilConnected(ctx context.Context, limit time.Duration) (context.Context, func()) {
+	out, cancel := context.WithCancel(ctx)
+	t := time.AfterFunc(limit, cancel)
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { t.Stop() }}
+	return httptrace.WithClientTrace(out, trace), func() { t.Stop(); cancel() }
 }
 
 // Identity reads the email and groups claims of a JWT without verifying it. These are what

@@ -99,7 +99,23 @@ func httpOrDefault(hc *http.Client) *http.Client {
 	if hc != nil {
 		return hc
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return NewHTTPClient()
+}
+
+// NewHTTPClient is the client for every request the plugin makes when the caller has none.
+func NewHTTPClient() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: HTTPSRedirects}
+}
+
+// HTTPSRedirects is an http.Client CheckRedirect that applies CheckHTTPS to every hop. A
+// redirect to the same host keeps the Authorization header, and a 307 or 308 sends the login
+// code or refresh token in the body again, so a hop to plain http would carry them in the clear.
+func HTTPSRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 { // the net/http default
+		return errors.New("stopped after 10 redirects")
+	}
+	// Host only: the rest of the address can hold what must not be printed.
+	return CheckHTTPS("redirect to", req.URL.Scheme+"://"+req.URL.Host)
 }
 
 // getStatus does an unauthenticated GET and returns the status and a bounded body.
