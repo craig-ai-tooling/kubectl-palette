@@ -894,3 +894,48 @@ func TestKubectlLockDanglingSymlink(t *testing.T) {
 		t.Fatalf("the link's target did not get the context: %v", err)
 	}
 }
+
+// writeTarget follows a link the way the OS does: ".." after a linked directory leaves the
+// directory it points to, not the one it is in.
+func TestWriteTargetOfADanglingLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"home", "dotfiles/kube", "dotfiles/generated", "home/generated"} {
+		if err := os.MkdirAll(filepath.Join(d, p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{
+		"home/.kube":           filepath.Join(d, "dotfiles", "kube"),
+		"dotfiles/kube/config": "../generated/config",
+		"dotfiles/kube/lost":   "../nowhere/config",
+	} {
+		if err := os.Symlink(to, filepath.Join(d, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, path, want string }{
+		{"through a linked directory", "home/.kube/config", "dotfiles/generated/config"},
+		{"no link, file missing", "home/new", "home/new"},
+		{"no link, directory missing", "home/x/new", "home/x/new"},
+		{"the target's directory is missing", "home/.kube/lost", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := writeTarget(filepath.Join(d, tc.path))
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("got %s, want an error", got)
+				}
+				return
+			}
+			if err != nil || got != filepath.Join(d, tc.want) {
+				t.Fatalf("got %s, %v, want %s", got, err, tc.want)
+			}
+		})
+	}
+}

@@ -206,21 +206,33 @@ func writeTarget(path string) (string, error) {
 	if err == nil {
 		return real, nil
 	}
+	if sameLock(path) {
+		return path, nil // not a link: the file to create, or a Windows volume that does not resolve
+	}
 	if !errors.Is(err, os.ErrNotExist) {
-		if sameLock(path) {
-			return path, nil // some Windows volumes do not resolve; without a link there is no need
-		}
 		return "", fmt.Errorf("resolve kubeconfig %s: %w", path, err)
 	}
 	for range 40 { // a loop of links is an error above, this only bounds the walk
+		// Split, not Dir, and no Join with the link's text: both would drop a ".." together with
+		// the name before it, and that name can be a link to somewhere else.
+		dir, base := filepath.Split(path)
+		if dir == "" {
+			dir = "."
+		}
+		dir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", fmt.Errorf("kubeconfig link leads to a directory that cannot be used: %w", err)
+		}
+		path = filepath.Join(dir, base)
 		link, err := os.Readlink(path)
 		if err != nil {
-			return path, nil // not a link: the file to create
+			return path, nil // the missing file at the end of the links
 		}
-		if !filepath.IsAbs(link) {
-			link = filepath.Join(filepath.Dir(path), link)
+		if filepath.IsAbs(link) {
+			path = link
+		} else {
+			path = dir + string(filepath.Separator) + link
 		}
-		path = link
 	}
 	return "", fmt.Errorf("resolve kubeconfig %s: too many links", path)
 }
