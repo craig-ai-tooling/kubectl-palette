@@ -85,7 +85,7 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 		a.warnf("could not add a context for %s: %v", c.Ref(), err)
 		return ""
 	}
-	rec, err := kubectx.Upsert(file, reg, a.ctxEntry(c), src, a.now())
+	rec, err := kubectx.Upsert(file, reg, a.ctxEntry(c), src, a.now(), a.kubeconfigOthers())
 	if err != nil {
 		a.warnf("could not add a context for %s: %v", c.Ref(), err)
 		return ""
@@ -95,6 +95,22 @@ func (a *App) recordContext(c index.Cluster, path string, fetched bool) string {
 		a.noteKubeconfigEnv()
 	}
 	return rec.Context
+}
+
+// kubeconfigOthers lists the files of $KUBECONFIG whose names a new context must not take.
+// The plugin's own files are left out, because `use` drops them from the list it hands back:
+// terminal pins, and the cluster files a `use --no-context` or an earlier release put there. A
+// cluster file can name its cluster like the context to be added, which would push `web` to
+// `project/web` for good.
+func (a *App) kubeconfigOthers() []string {
+	var out []string
+	for _, p := range filepath.SplitList(a.getenv("KUBECONFIG")) {
+		if p == "" || a.pluginOwned(absOr(p)) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // noteKubeconfigEnv prints one note when a context was added to a file the shell's
@@ -265,7 +281,7 @@ func (a *App) recordContexts(files []clusterFile) (ctxOutcome, error) {
 			owners = append(owners, f)
 		}
 	}
-	res, err := kubectx.UpsertAll(file, reg, items, a.now())
+	res, err := kubectx.UpsertAll(file, reg, items, a.now(), a.kubeconfigOthers())
 	if err != nil {
 		return out, err
 	}

@@ -108,11 +108,18 @@ It is the only code that writes there.
   the registry and the kubeconfig through a mode-600 temp file and a rename. A symlinked
   kubeconfig is written through to its target.
 - A failure to record never fails the command that triggered it.
-- Known limits. `$KUBECONFIG` is not consulted when choosing the context file or free names;
-  when it is set and does not list the file, the plugin prints one note, because kubectl in
-  that shell will not see the contexts. kubectl's own config writes are not coordinated with
-  the plugin's registry lock, so a concurrent `kubectl config set-context` can lose an
-  update. The paste-back login has no PKCE because Palette's discovery document advertises
+- A new context never takes a context or cluster name defined in another file of
+  `$KUBECONFIG`, because kubectl keeps the first file's entry. The plugin's own files (terminal
+  pins, cluster files) are not counted. An existing record keeps its name.
+- Every write of the context file and the admin context file holds kubectl's own lock,
+  `<file>.lock`, from the read to the write, as `kubectl config` does. The plugin waits up
+  to 5 seconds for it. A lock held longer fails the write with a warning that names the
+  file to remove; kubectl itself fails at once on that lock. For a symlinked file the
+  target's lock is required, and the link's lock is also taken unless its directory is
+  not writable.
+- Known limits. `$KUBECONFIG` is not consulted when choosing the context file; when it is
+  set and does not list the file, the plugin prints one note, because kubectl in that shell
+  will not see the contexts. The paste-back login has no PKCE because Palette's discovery document advertises
   none, so the code is protected only by the state check and its short life.
 - `token --tenant <name> --issuer-id <id>` is what pins a context to its tenant and login. A
   context from tenant A cannot ask for tenant B's token, and plain `token` is always the
@@ -167,6 +174,15 @@ from any of them.
   `login --ca-file <pem>`. The absolute path is saved in the entry's config. Every request
   for that entry (resolution, login, refresh, API) trusts that file in addition to the
   system roots.
+- The issuer, the API URL and the endpoints discovery returns must be https. Plain http is
+  accepted for loopback hosts only, which tests use.
+
+### 5a. The login listener
+- It listens on `127.0.0.1` and, where the machine has IPv6, on `[::1]`. The redirect goes to
+  `localhost`, which a browser may try as either. A port another program holds on one of the
+  two is not used, so that program cannot receive the login code.
+- A reply whose `state` is not this login's is refused and the login keeps waiting. A page
+  that calls the port cannot end the login.
 
 ### 6. API names are untrusted input
 Cluster and project names come from the Palette API. Treat them as untrusted when
@@ -174,6 +190,13 @@ building file paths.
 
 - Reject names that are empty, `.`, `..` or `.admin`, or that contain `/`, `\` or a NUL byte.
 - After joining, confirm the result is still inside the base directory.
+- The index replaces control and invisible formatting characters in names with `U+FFFD` and
+  the code point, so an escape sequence never reaches the terminal, completion stays one name
+  per line, and two different names never become the same one.
+- Tab completion leaves out a name with a character a shell acts on (`$`, `;`, a quote):
+  a completion script can insert a candidate unquoted. The PowerShell completer quotes, so it
+  offers every name. The line the shell hook evals is always quoted.
+- An OIDC kubeconfig with no readable issuer is refused, like one for another issuer.
 
 ```go
 func safeJoin(base, name string) (string, error) {

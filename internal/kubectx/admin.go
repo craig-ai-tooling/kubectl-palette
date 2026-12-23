@@ -122,6 +122,11 @@ func UpsertAdmin(file string, others []string, e Entry, source []byte) (name str
 		return "", false, err
 	}
 	defer unlock()
+	unlockKube, err := lockKubeconfig(file)
+	if err != nil {
+		return "", false, err
+	}
+	defer unlockKube()
 	cfg, err := loadKubeconfig(file)
 	if err != nil {
 		return "", false, err
@@ -189,6 +194,11 @@ func RemoveAdmin(file string, match func(AdminContext) bool) ([]AdminContext, er
 		return nil, err
 	}
 	defer unlock()
+	unlockKube, err := lockKubeconfig(file)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockKube()
 	cfg, err := loadKubeconfig(file)
 	if err != nil {
 		return nil, err

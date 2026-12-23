@@ -158,11 +158,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "completion":
 		err = a.completion(rest)
 	case "__complete":
-		a.complete(rest)
+		a.complete(rest, false)
 	case "__complete_env":
 		// The PowerShell completer: the words come in a variable, not as arguments.
 		if words, ok := compWords(a.Getenv(EnvCompWords)); ok {
-			a.complete(words)
+			a.complete(words, true)
 		}
 	case "help", "-h", "--help":
 		fmt.Fprint(a.Stdout, usage)
@@ -422,8 +422,33 @@ func (a *App) sync(ctx context.Context, args []string) error {
 	}
 	if !*bg {
 		fmt.Fprintf(a.Stdout, "indexed %d clusters in %.1fs\n", len(idx.Clusters), a.now().Sub(start).Seconds())
+		a.noteEmptyIndex(idx)
 	}
 	return nil
+}
+
+// noteEmptyIndex says on stderr what Palette answered when the index has no clusters, and
+// what to check. The count line alone reads as success.
+func (a *App) noteEmptyIndex(idx *index.Index) {
+	if len(idx.Clusters) > 0 {
+		return
+	}
+	const check = "Check the user's roles and resource filters in Palette."
+	if idx.ListedByProject == 0 {
+		fmt.Fprintf(a.Stderr, "Palette listed no clusters for this user (tenant-wide listing). %s\n", check)
+		return
+	}
+	refused := ""
+	if n := len(idx.SkippedProjects); n > 0 {
+		refused = fmt.Sprintf(", and refused the listing in %s", plural(n, "other project", "other projects"))
+	}
+	fmt.Fprintf(a.Stderr, "Palette listed no clusters for this user in %s (listed project by project)%s. %s\n",
+		plural(idx.ListedByProject, "project", "projects"), refused, check)
+}
+
+// errEmptyIndex is what a command that needs a cluster says when the index has none.
+func (a *App) errEmptyIndex() error {
+	return fmt.Errorf("the index for tenant entry %q has no clusters: run: kubectl palette sync --tenant %s", a.Paths.Entry(), a.Paths.Entry())
 }
 
 func (a *App) loadOrBuildIndex(ctx context.Context) (idx *index.Index, built bool, err error) {
@@ -482,9 +507,18 @@ func (a *App) resolve(ctx context.Context, idx *index.Index, fresh bool, name, h
 			return cl, idx, false, fmt.Errorf("%w (refreshing the index failed: %w)", err, berr)
 		}
 		cl, err = find(nidx)
-		return cl, nidx, true, err
+		return cl, nidx, true, a.emptyNotFound(err, nidx)
 	}
-	return cl, idx, fresh, err
+	return cl, idx, fresh, a.emptyNotFound(err, idx)
+}
+
+// emptyNotFound adds the empty-index hint to a "no such cluster" error when the index
+// holds no clusters at all, since then no name could match.
+func (a *App) emptyNotFound(err error, idx *index.Index) error {
+	if errors.Is(err, index.ErrNotFound) && len(idx.Clusters) == 0 {
+		return fmt.Errorf("%w: %w", err, a.errEmptyIndex())
+	}
+	return err
 }
 
 // --- login: see login.go ---
@@ -633,6 +667,10 @@ func (a *App) fetchOIDC(ctx context.Context, cl *palette.Client, c index.Cluster
 		return nil, err
 	}
 	o, perr := kubeconfig.ParseOIDC(raw)
+	if perr != nil && !errors.Is(perr, kubeconfig.ErrNotOIDC) {
+		// Without a readable issuer nothing says that the cluster trusts this login.
+		return nil, fmt.Errorf("read kubeconfig for %s: %w", c.Ref(), perr)
+	}
 	// The token this plugin hands out comes from the Palette login. A cluster that trusts
 	// another identity provider would reject it, so never point such a cluster at it.
 	if perr == nil && !sameIssuer(o.Issuer, cfg.Issuer) {
@@ -811,7 +849,7 @@ func (a *App) unsetKubeconfig(flagPrint bool) error {
 func (a *App) pick(idx *index.Index, noFuzzy bool) (index.Cluster, error) {
 	switch len(idx.Clusters) {
 	case 0:
-		return index.Cluster{}, errors.New("the index has no clusters: run: kubectl palette sync")
+		return index.Cluster{}, a.errEmptyIndex()
 	case 1:
 		return idx.Clusters[0], nil
 	}
@@ -936,6 +974,11 @@ func (a *App) execCmd(ctx context.Context, args []string) int {
 		if err != nil {
 			return 0, err
 		}
+		if q := pos[0]; q != c.Name && q != c.Ref() {
+			// A prefix picks the one cluster it fits. When the cluster that was meant is gone,
+			// that is another cluster, and nothing else here would say so.
+			fmt.Fprintf(a.Stderr, "note: no cluster is named %q, using %s%s\n", q, a.entryPrefix(), c.Ref())
+		}
 		path, fetched, err := a.ensureKubeconfig(ctx, c, *admin, *refresh)
 		if err != nil {
 			return 0, err
@@ -991,7 +1034,8 @@ func (a *App) current() error {
 		mode = "admin"
 		dir = filepath.Dir(filepath.Clean(dir)) + string(filepath.Separator)
 	}
-	fmt.Fprintf(a.Stdout, "%s%s%s (%s)\n", prefix, dir, name, mode)
+	// project/cluster on Windows too: that is the form every command takes.
+	fmt.Fprintf(a.Stdout, "%s%s%s (%s)\n", prefix, filepath.ToSlash(dir), name, mode)
 	return nil
 }
 

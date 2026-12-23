@@ -10,7 +10,7 @@ project. **No secret values appear in this repo — only their names.**
 | Feature | File / location | Cost on a public repo |
 |---|---|---|
 | CI guardrails (hook tests, template integrity) | `.github/workflows/ci.yml` | Free — Actions is free on GitHub-hosted runners for public repos |
-| Issue → automated PR | `.github/workflows/claude-issue.yml` | Runner is self-hosted; Claude API usage is billed by Anthropic |
+| Issue → automated PR | `.github/workflows/claude-issue.yml` | Runner is free; usage draws on the Claude subscription |
 | CodeQL code scanning | `.github/workflows/codeql.yml` *(or Default setup)* | Free for public repos |
 | Secret scanning | Automatic | Free and on by default for public repos |
 | Push protection | Settings → Code security | Free for public repos — **turn it on** |
@@ -54,34 +54,26 @@ see the action's `docs/cloud-providers.md`.
 
 ---
 
-## 2. Self-hosted runner
+## 2. Runners: GitHub-hosted only
 
-`claude-issue.yml` targets `runs-on: [self-hosted]`.
+Every workflow names `runs-on: ubuntu-latest`, which is free for a public repo. There is no
+variable to redirect them.
 
-Settings → **Actions → Runners → New self-hosted runner**, then follow the
-generated commands on your machine. Afterwards:
+**Why not a self-hosted runner.** This repo is public, and CI runs on `pull_request`. A pull
+request from a fork runs the fork's code, on whatever runner the job lands on. On a machine
+of yours that code sits on your network. A pull request can also edit the workflow file and
+name another runner label itself, so the workflow alone does not protect a self-hosted
+runner. Two settings do:
 
-```bash
-cd ~/actions-runner
-sudo ./svc.sh install     # run as a service
-sudo ./svc.sh start
-sudo ./svc.sh status
-```
+- Organization → Settings → Actions → **Runner groups**: leave "Allow public repositories" off
+  for every group with a self-hosted runner.
+- Repository → Settings → Actions → General → **Approval for running fork pull request
+  workflows**: require approval for all outside contributors.
 
-The runner host must have: `git`, `bash`, `curl`, plus your project's toolchain.
-The action installs its own Bun/Claude Code dependencies.
-
-**Security note.** A self-hosted runner executes code from the repository. On a
-*public* repo this is a real risk: never enable it for `pull_request` events from
-forks. This template only triggers on `issues: [labeled]`, which requires write
-access to apply the label — that is the safety boundary. Do not widen the trigger
-without thinking it through.
-
-Prefer no runner to maintain? Change one line:
-
-```yaml
-runs-on: ubuntu-latest    # free for public repos
-```
+**Issue to PR.** `claude-issue.yml` runs only for the `claude-fix` label, which needs triage
+access, and only when the issue was written by an owner, member or collaborator, or by the
+person who labels it. The issue text becomes the agent's prompt, and anyone can open an issue
+here. For a report from outside, write a new issue in your own words and label that one.
 
 ---
 
@@ -146,7 +138,7 @@ gh pr list                                   # a PR should appear, never a push 
 | Symptom | Cause |
 |---|---|
 | Workflow never starts | Label name differs from the `if:` in `claude-issue.yml` |
-| "No runner matching labels" | Runner offline, or labels do not include `self-hosted` |
+| Workflow run is skipped | The issue was written by someone without write access (see section 2) |
 | Auth failure in the action | `ANTHROPIC_API_KEY` missing/expired at repo scope |
 | Agent opens a PR that ignores the rules | `settings: .claude/settings.json` was removed from the step |
 | CI fails on `AGENTS.md is N lines` | It grew past 150 — move detail into `docs/` and link it |

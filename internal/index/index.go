@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/palette"
@@ -64,6 +65,9 @@ type Index struct {
 	// SkippedProjects are projects that refused to list their clusters. When there are any,
 	// a cluster missing from the index is not known to be gone.
 	SkippedProjects []string `json:"skipped_projects,omitempty"`
+	// ListedByProject is how many projects were listed one at a time because Palette
+	// refused the tenant-wide listing. Zero means the tenant-wide listing was used.
+	ListedByProject int `json:"listed_by_project,omitempty"`
 }
 
 // Complete reports whether every project the user can reach was listed, so that a cluster
@@ -83,19 +87,25 @@ type ProjectSource interface {
 	ProjectMetadata(ctx context.Context, projectUID string) ([]palette.ClusterMeta, error)
 }
 
+// ProjectLister is what a ProjectSource may also offer: the plain cluster listing of one
+// project. byProject tries it when the dashboard listing refuses a project.
+type ProjectLister interface {
+	ProjectClusters(ctx context.Context, projectUID string) ([]palette.ClusterMeta, error)
+}
+
 // projectFetches is how many per-project listings run at once.
 const projectFetches = 8
 
 // byProject lists the clusters of every project the user holds a permission in. A project
 // that answers 403 is left out: a permission there need not include listing clusters. Any
 // other failure is an error, so the index is never silently short.
-func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterMeta, skipped []string, err error) {
+func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterMeta, skipped []string, listed int, err error) {
 	me, err := src.Me(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if len(me.ProjectUIDs) == 0 {
-		return nil, nil, errors.New("this user holds no project permissions")
+		return nil, nil, 0, errors.New("this user holds no project permissions")
 	}
 	var (
 		wg   sync.WaitGroup
@@ -112,6 +122,19 @@ func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterM
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			metas, err := src.ProjectMetadata(ctx, uid)
+			if errors.Is(err, palette.ErrForbidden) {
+				// The dashboard call refuses some resource-role users that the plain list
+				// accepts (seen 12/14/26: HTTP 500 ResourceAccessDenied from the dashboard
+				// call while GET /v1/spectroclusters answered 200). Try the plain list
+				// before leaving the project out. Not used for the tenant-wide listing.
+				if pl, ok := src.(ProjectLister); ok {
+					metas, err = pl.ProjectClusters(ctx, uid)
+					if errors.Is(err, palette.ErrNotFound) {
+						// No plain listing to offer: the dashboard refusal stands.
+						err = palette.ErrForbidden
+					}
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -140,10 +163,10 @@ func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterM
 	}
 	wg.Wait()
 	if ferr != nil {
-		return nil, nil, ferr
+		return nil, nil, 0, ferr
 	}
 	if ok == 0 {
-		return nil, nil, fmt.Errorf("none of this user's %d projects allows listing clusters: %w", len(me.ProjectUIDs), palette.ErrForbidden)
+		return nil, nil, 0, fmt.Errorf("none of this user's %d projects allows listing clusters: %w", len(me.ProjectUIDs), palette.ErrForbidden)
 	}
 	// Projects answer in any order, and a cluster must appear once.
 	sort.SliceStable(out, func(i, j int) bool {
@@ -161,7 +184,7 @@ func byProject(ctx context.Context, src ProjectSource) (metas []palette.ClusterM
 		}
 	}
 	sort.Strings(skipped)
-	return uniq, skipped, nil
+	return uniq, skipped, ok, nil
 }
 
 // ErrNoIndex means no index file exists yet.
@@ -179,6 +202,7 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 		merr     error
 		perr     error
 		skipped  []string
+		listed   int
 	)
 	wg.Add(2)
 	go func() { defer wg.Done(); metas, merr = src.Metadata(ctx) }()
@@ -186,7 +210,7 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 	wg.Wait()
 	if ps, ok := src.(ProjectSource); ok && errors.Is(merr, palette.ErrForbidden) {
 		// A user with project-level access only: ask project by project.
-		if metas, skipped, merr = byProject(ctx, ps); merr != nil {
+		if metas, skipped, listed, merr = byProject(ctx, ps); merr != nil {
 			return nil, fmt.Errorf("fetch cluster index by project: %w", merr)
 		}
 	}
@@ -196,10 +220,10 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 	names := map[string]string{}
 	if perr == nil {
 		for _, p := range projects {
-			names[p.UID] = p.Name
+			names[p.UID] = printable(p.Name)
 		}
 	}
-	idx := &Index{UpdatedAt: now.UTC(), SkippedProjects: skipped}
+	idx := &Index{UpdatedAt: now.UTC(), SkippedProjects: skipped, ListedByProject: listed}
 	for _, m := range metas {
 		if deleted(m) {
 			continue
@@ -219,7 +243,7 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 				perms = append(perms, p)
 			}
 		}
-		idx.Clusters = append(idx.Clusters, Cluster{Name: m.Name, UID: m.UID, ProjectUID: puid, Project: proj, Permissions: perms, HostUID: m.HostUID()})
+		idx.Clusters = append(idx.Clusters, Cluster{Name: printable(m.Name), UID: m.UID, ProjectUID: puid, Project: proj, Permissions: perms, HostUID: m.HostUID()})
 	}
 	refs := make(map[string]string, len(idx.Clusters))
 	for _, c := range idx.Clusters {
@@ -232,6 +256,23 @@ func Build(ctx context.Context, src Source, now time.Time) (*Index, error) {
 	}
 	sort.Slice(idx.Clusters, func(i, j int) bool { return idx.Clusters[i].Ref() < idx.Clusters[j].Ref() })
 	return idx, nil
+}
+
+// printable replaces control and invisible formatting characters. Names are shown in the
+// picker and in messages, where an escape sequence would reach the terminal, and completion
+// prints one name per line. Calls to Palette use the uid, so the real name is not needed.
+// The code point stays readable, and two different names never become the same one: files and
+// contexts are kept by name, so that would point one cluster's context at the other.
+func printable(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r == unicode.ReplacementChar || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			fmt.Fprintf(&b, "%c%06X", unicode.ReplacementChar, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func deleted(m palette.ClusterMeta) bool {
@@ -335,6 +376,9 @@ func (e *AmbiguousError) Error() string {
 // Resolve finds a cluster by name. Order: exact project/cluster, exact name, unique name
 // prefix. Several matches at one step are an error naming project/cluster forms.
 func (i *Index) Resolve(q string) (Cluster, error) {
+	if !strings.ContainsRune(q, unicode.ReplacementChar) {
+		q = printable(q) // the name as Palette has it finds the cluster too
+	}
 	steps := []func(Cluster) bool{
 		func(c Cluster) bool { return c.Ref() == q },
 		func(c Cluster) bool { return c.Name == q },

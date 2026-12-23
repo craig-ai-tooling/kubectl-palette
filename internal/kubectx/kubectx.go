@@ -9,7 +9,8 @@
 // refuses any source whose user carries a credential other than the exec plugin.
 //
 // Every mutating function takes a lock on <registryPath>.lock for the whole
-// read-modify-write. A kubeconfig that fails to parse is never overwritten.
+// read-modify-write, and kubectl's own <kubeconfig>.lock around the kubeconfig read and
+// write. A kubeconfig that fails to parse is never overwritten.
 package kubectx
 
 import (
@@ -27,6 +28,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/clientcmd/api"
 
+	"github.com/craig-ai-tooling/kubectl-palette/internal/config"
 	"github.com/craig-ai-tooling/kubectl-palette/internal/session"
 )
 
@@ -124,14 +126,14 @@ func writeAtomic(path string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := config.ReplaceFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
 }
 
-// process-wide guard: flock does not serialize on Windows in this repo.
+// procMu keeps goroutines of one process from queueing on the file lock.
 var procMu sync.Mutex
 
 func normTenant(t string) string {
@@ -149,6 +151,107 @@ func lockRegistry(registryPath string) (func(), error) {
 		return nil, fmt.Errorf("lock registry: %w", err)
 	}
 	return func() { l.Unlock(); procMu.Unlock() }, nil
+}
+
+// KubectlLockWait is how long lockKubeconfig waits for kubectl to release <file>.lock.
+// kubectl holds it only while it writes, so a lock that outlives this was most likely left
+// behind by a kubectl that was killed.
+var KubectlLockWait = 5 * time.Second
+
+// lockKubeconfig takes the lock kubectl (client-go's ModifyConfig) takes before it reads
+// and writes a kubeconfig: the file <path>.lock, created exclusively and removed on unlock.
+// Holding it across the plugin's read and write means a concurrent `kubectl config` write
+// cannot be lost. kubectl fails at once on a held lock; the plugin waits KubectlLockWait.
+//
+// A symlinked kubeconfig is written through to its target, so the target's lock is required.
+// kubectl run through the link locks the link's name instead, so that lock is taken too when
+// it can be: a held one is waited for, but a link in a directory the user cannot write to
+// is no reason to fail.
+func lockKubeconfig(path string) (func(), error) {
+	target := path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		target = real
+	}
+	var held []string
+	release := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			_ = os.Remove(held[i])
+		}
+	}
+	if path == target || sameLock(path) {
+		target = path
+	} else {
+		name, err := takeLock(path)
+		switch {
+		case err == nil:
+			held = append(held, name)
+		case !errors.Is(err, os.ErrPermission):
+			return nil, err
+		}
+	}
+	name, err := takeLock(target)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	held = append(held, name)
+	return release, nil
+}
+
+// sameLock reports whether <path>.lock and the target's lock are one file. They differ only
+// when path's own last element is a symlink; symlinked directories (or ".." after one) are
+// resolved by the OS the same way for the lock file as for the kubeconfig.
+func sameLock(path string) bool {
+	fi, err := os.Lstat(path)
+	return err != nil || fi.Mode()&os.ModeSymlink == 0
+}
+
+// takeLock creates <path>.lock exclusively, waiting up to KubectlLockWait while it exists.
+func takeLock(path string) (string, error) {
+	name := path + ".lock"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	deadline := time.Now().Add(KubectlLockWait)
+	for {
+		f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return name, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("lock kubeconfig: %w", err)
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("kubeconfig %s is locked by %s: if no kubectl config command is running, remove that file", path, name)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// takenNames returns the context and cluster names defined in others, skipping file itself
+// and any file that is missing or does not parse. kubectl merges every file of $KUBECONFIG
+// and keeps the first file's entry for a name, so a name used anywhere in that list is not
+// free.
+func takenNames(file string, others []string) map[string]bool {
+	out := map[string]bool{}
+	self := absPath(file)
+	for _, o := range others {
+		if o == "" || absPath(o) == self {
+			continue
+		}
+		k, err := loadKubeconfig(o)
+		if err != nil {
+			continue
+		}
+		for n := range k.Contexts {
+			out[n] = true
+		}
+		for n := range k.Clusters {
+			out[n] = true
+		}
+	}
+	return out
 }
 
 func readRegistry(path string) ([]Record, error) {
@@ -574,13 +677,15 @@ func upsertOne(cfg *api.Config, recs []Record, e Entry, source []byte, now time.
 }
 
 // UpsertAll applies every item under one lock with one kubeconfig load, one registry load
-// and one write of each file at the end. It returns one Result per item, in order. A refused
+// and one write of each file at the end. others are the other kubeconfigs kubectl may merge
+// with kubeconfigPath (the files of $KUBECONFIG): a new context never takes a context or
+// cluster name defined in one of them. An existing record keeps its name. It returns one Result per item, in order. A refused
 // or unparseable item sets its Result's Err and is skipped; the rest still apply, and names
 // chosen for earlier items are taken for later ones. The error is for whole-operation
 // failures (lock, unparseable kubeconfig or registry, write failure); then nothing is
 // written. When no item succeeds, nothing is written. The rules for each item are those of
 // Upsert.
-func UpsertAll(kubeconfigPath, registryPath string, items []Item, now time.Time) ([]Result, error) {
+func UpsertAll(kubeconfigPath, registryPath string, items []Item, now time.Time, others []string) ([]Result, error) {
 	results := make([]Result, len(items))
 	if len(items) == 0 {
 		return results, nil
@@ -596,6 +701,11 @@ func UpsertAll(kubeconfigPath, registryPath string, items []Item, now time.Time)
 		return nil, err
 	}
 	recs, other := split(all, kubeconfigPath)
+	unlockKube, err := lockKubeconfig(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockKube()
 	cfg, err := loadKubeconfig(kubeconfigPath)
 	if err != nil {
 		return nil, err
@@ -603,7 +713,7 @@ func UpsertAll(kubeconfigPath, registryPath string, items []Item, now time.Time)
 	file := absPath(kubeconfigPath)
 	// kubectl lists this file ahead of the admin one, so a name used there must stay free
 	// here: taking it would move an open admin terminal to another cluster.
-	reserved := map[string]bool{}
+	reserved := takenNames(kubeconfigPath, others)
 	if admin, err := loadKubeconfig(filepath.Join(filepath.Dir(registryPath), AdminFileName)); err == nil {
 		for n := range admin.Contexts {
 			reserved[n] = true
@@ -638,15 +748,15 @@ func UpsertAll(kubeconfigPath, registryPath string, items []Item, now time.Time)
 // Upsert records the cluster e in the registry and adds or refreshes its cluster, user and
 // context entries in the kubeconfig at kubeconfigPath. source holds the bytes of the
 // plugin's per-cluster kubeconfig. It returns the record, including the context name to
-// pass to `kubectl --context`. It is UpsertAll with one item.
+// pass to `kubectl --context`. It is UpsertAll with one item; others is as for UpsertAll.
 //
 // It returns an error and writes nothing when the source user has any credential besides
 // an exec call to `kubectl-palette token [--tenant <name>]`, or when the tenant named in
 // those args differs from e.Tenant (an empty Tenant means "default"). The context name is
 // chosen once per (Tenant, UID) and kept afterwards. A missing kubeconfig is created
 // (mode 600). An existing context's namespace is kept. current-context is never changed.
-func Upsert(kubeconfigPath, registryPath string, e Entry, source []byte, now time.Time) (Record, error) {
-	res, err := UpsertAll(kubeconfigPath, registryPath, []Item{{Entry: e, Source: source}}, now)
+func Upsert(kubeconfigPath, registryPath string, e Entry, source []byte, now time.Time, others []string) (Record, error) {
+	res, err := UpsertAll(kubeconfigPath, registryPath, []Item{{Entry: e, Source: source}}, now, others)
 	if err != nil {
 		return Record{}, err
 	}
@@ -707,6 +817,11 @@ func apply(kubeconfigPath, registryPath string, pick func(Record, *api.Config) b
 		return nil, err
 	}
 	recs, other := split(all, kubeconfigPath)
+	unlockKube, err := lockKubeconfig(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockKube()
 	cfg, err := loadKubeconfig(kubeconfigPath)
 	if err != nil {
 		return nil, err

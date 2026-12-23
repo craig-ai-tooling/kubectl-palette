@@ -305,7 +305,12 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string, try bool) (S
 	if s.RefreshToken == "" {
 		return s, ErrNoSession
 	}
-	id, rt, err := m.Refresher.Refresh(ctx, s.RefreshToken)
+	if err := ctx.Err(); err != nil {
+		return s, err
+	}
+	rctx, done := shielded(ctx, interruptGrace)
+	defer done()
+	id, rt, err := m.Refresher.Refresh(rctx, s.RefreshToken)
 	if err != nil {
 		if errors.Is(err, ErrSessionGone) {
 			return s, &GoneError{RefreshToken: s.RefreshToken}
@@ -325,6 +330,34 @@ func (m *Manager) refresh(ctx context.Context, staleRefresh string, try bool) (S
 		return s, fmt.Errorf("persist refreshed session (log in again if this repeats): %w", err)
 	}
 	return ns, nil
+}
+
+// interruptGrace is how long a refresh that has started may run on after Ctrl-C.
+const interruptGrace = 5 * time.Second
+
+// shielded returns a context that outlives ctx by grace. Palette spends the refresh token
+// when the request arrives, so dropping the reply on Ctrl-C (kubectl and this process get the
+// signal together) would leave a spent token on disk and force a new browser login. A
+// deadline of ctx still holds.
+func shielded(ctx context.Context, grace time.Duration) (context.Context, func()) {
+	base := context.WithoutCancel(ctx)
+	var out context.Context
+	var cancel context.CancelFunc
+	if d, ok := ctx.Deadline(); ok {
+		out, cancel = context.WithDeadline(base, d)
+	} else {
+		out, cancel = context.WithCancel(base)
+	}
+	stop := context.AfterFunc(ctx, func() {
+		t := time.NewTimer(grace)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel()
+		case <-out.Done():
+		}
+	})
+	return out, func() { stop(); cancel() }
 }
 
 // Identity reads the email and groups claims of a JWT without verifying it. These are what
